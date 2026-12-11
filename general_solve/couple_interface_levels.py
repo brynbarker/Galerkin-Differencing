@@ -5,7 +5,9 @@ from general_solve.refinement import UniformRefinement
 from general_solve.refinement import StripeRefinement
 from general_solve.refinement import SquareRefinement
 from general_solve.patch import Patch
-from general_solve.element import TrapElement, TriElement
+from general_solve.element import Element
+from general_solve.trapezoids import TrapCellElement, TrapSideElement
+from general_solve.triangles import TriCellElement, TriSideElement
 from general_solve.barycentric_quadrature import get_quad_pts as bary_quad
 
 from general_solve import globals

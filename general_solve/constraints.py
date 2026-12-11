@@ -1,3 +1,4 @@
+import math
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy import sparse
@@ -8,8 +9,9 @@ from general_solve import globals
 from general_solve.debug import matvis
 
 class ConstraintOperator:
-	def __init__(self,mesh,zz_fills=None):
+	def __init__(self,mesh,zz_fills=None,integrator=None):
 		self.mesh = mesh
+		self.integrator = integrator
 		self.patches = mesh.patches
 		self.dof_id_shift = len(self.patches[0].dofs)
 
@@ -166,8 +168,145 @@ class ConstraintOperator:
 		return zCr, zCc, zCd
 
 
+	def _canonical(self,global_id):
+		return self.d_periodic.get(global_id,global_id)
+
+	def _interface_edges(self):
+		'''Gauss points on Gamma: every edge of an active fine-patch quadrant
+		whose far side is not in the fine patch. Returns a list of
+		(point, weight, outward normal, fine element).'''
+		mesh,I = self.mesh,self.integrator
+		p,w = I.points[0],I.weights[0]
+		inside_fine = lambda q: mesh.loc_to_el([q[0]%1,q[1]%1])[1] > 0
+		out = []
+		for e in self.patches[1].elements.values():
+			if not e.regular:
+				continue
+			hh = e.h/2
+			for k,act in enumerate(e.quads):
+				if not act:
+					continue
+				x0,y0 = e.x+hh*(k%2),e.y+hh*(k//2)
+				edges = [((x0,y0),(x0+hh,y0),(0,-1)),((x0+hh,y0),(x0+hh,y0+hh),(1,0)),
+						 ((x0,y0+hh),(x0+hh,y0+hh),(0,1)),((x0,y0),(x0,y0+hh),(-1,0))]
+				for a,b,nrm in edges:
+					a,b,nrm = np.array(a),np.array(b),np.array(nrm,float)
+					mid = (a+b)/2
+					if not all(0 <= c <= 1 for c in mid):
+						continue
+					if inside_fine(mid+1e-9*nrm):
+						continue
+					for t,wt in zip(p,w):
+						q = a+(b-a)*(t+1)/2
+						out.append((q,wt*hh/2,nrm,e))
+		return out
+
+	def _setup_trace_interface(self):
+		'''fine ghost dofs from L2 trace matching on Gamma (see _interface_edges):
+		ghosts = fine dofs with a nonzero trace on Gamma whose centers are not in
+		the fine patch; minimize || u_fine - u_coarse ||_Gamma over the ghost
+		values (minimum norm least squares). Periodic images are canonicalized.'''
+		mesh,I = self.mesh,self.integrator
+		shift = self.dof_id_shift
+		pts = self._interface_edges()
+		if len(pts) == 0:
+			return
+
+		# rows: sqrt(w) h^k (d_n^k u_fine - d_n^k u_coarse) at each Gauss point
+		# of Gamma, k = 0..K-1 with K = number of fine ghost layers crossing
+		# the line (p_n+1, or p_n when the line runs through fine dofs/knots). One-sided
+		# derivatives: fine from the fine side, coarse from the coarse side,
+		# each from samples inside a single polynomial piece.
+		ords = mesh.refinement.ords
+		hf = self.patches[1].h
+		dof0 = next(iter(self.patches[1].dofs.values()))
+		d0 = [dof0.x,dof0.y]
+		def layers(q,axis):
+			p = ords[axis]
+			frac = ((q[axis]-d0[axis])/hf) % 1
+			at_dof = min(frac,1-frac) < 1e-6
+			# B-spline knots sit at the dof positions for every p (even p
+			# carries the -1/2 reference offset, support [-1,2])
+			return p if at_dof else p+1
+		def deriv_weights(M,delta):
+			t = 1e-9+delta*np.arange(M+1)
+			Vinv = np.linalg.inv(np.vander(t,M+1,increasing=True))
+			return t,[math.factorial(k)*Vinv[k] for k in range(M+1)]
+
+		rows = [] # per row: dict canonical global id -> coefficient
+		for q,wt,nrm,ef in pts:
+			axis = int(np.argmax(np.abs(nrm)))
+			K = layers(q,axis)
+			M = ords[axis]
+			t,W = deriv_weights(M,hf/(2*M+2))
+			fvals,cvals = [],[] # per sample: dict id -> phi value
+			for tj in t:
+				for side,pid,out in [(-1,1,fvals),(1,0,cvals)]:
+					x = q+side*tj*nrm
+					e,sh = mesh.loc_to_el([x[0]%1,x[1]%1])
+					assert (sh > 0) == (pid == 1), 'interface sample on the wrong patch at {}'.format(x)
+					d = {}
+					for dof,v in zip(e.dof_list,I.element_phi_at(e,x)):
+						if abs(v) > 1e-14:
+							g = self._canonical(dof.ID+(shift if pid else 0))
+							d[g] = d.get(g,0)+v
+					out.append(d)
+			for k in range(K):
+				r = {}
+				for j in range(M+1):
+					for g,v in fvals[j].items():
+						r[g] = r.get(g,0)+(-1)**k*W[k][j]*v
+					for g,v in cvals[j].items():
+						r[g] = r.get(g,0)-W[k][j]*v
+				rows.append((np.sqrt(wt)*hf**k,r))
+
+		# ghosts: fine dofs whose support is not entirely on active fine
+		# quadrants (support counted in quadrants, periodic images merged)
+		full = 4*int(np.prod([o+1 for o in ords]))
+		cover = {}
+		for e in self.patches[1].elements.values():
+			if not e.regular:
+				continue
+			for dof in e.dof_list:
+				g = self._canonical(dof.ID+shift)
+				cover[g] = cover.get(g,0)+sum(bool(q) for q in e.quads)
+		ghosts = sorted(g for g,c in cover.items() if c < full)
+		gindex = {g:k for k,g in enumerate(ghosts)}
+		others = sorted({g for _,r in rows for g in r if g not in gindex and abs(r[g]) > 1e-12})
+		oindex = {g:k for k,g in enumerate(others)}
+
+		A = np.zeros((len(rows),len(ghosts)))
+		B = np.zeros((len(rows),len(others)))
+		for k,(sw,r) in enumerate(rows):
+			for g,v in r.items():
+				if g in gindex:
+					A[k,gindex[g]] = sw*v
+				elif g in oindex:
+					B[k,oindex[g]] = -sw*v
+		X = np.linalg.lstsq(A,B,rcond=None)[0] # ghosts = X @ others
+		self.trace_residual = np.linalg.norm(A@X-B)/max(np.linalg.norm(B),1e-300)
+
+		ghost_set = set(ghosts)
+		self.ghost_list = list(ghosts)
+		# every dof whose canonical id is a ghost gets the ghost's row
+		targets = {g:[g] for g in ghosts}
+		for img,pair in self.d_periodic.items():
+			if pair in ghost_set:
+				targets[pair].append(img)
+		for g in ghosts:
+			coefs = X[gindex[g]]
+			mask = np.abs(coefs) > 1e-14
+			cols = [others[k] for k in np.where(mask)[0]]
+			for row in targets[g]:
+				self.Id[row] = 1
+				self.Cr += [row]*len(cols)
+				self.Cc += cols
+				self.Cd += list(coefs[mask])
+
 	def _setup_interface(self,zz_fills=None):
-		print(zz_fills)
+		if not globals.LAG and self.integrator is not None:
+			self._setup_trace_interface()
+			return
 
 		if self.gpatch is None:
 			return

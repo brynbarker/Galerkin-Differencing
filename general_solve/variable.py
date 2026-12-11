@@ -83,7 +83,7 @@ class SingleComponentVariable:
 		self.dim = dim
 		self.varfunc = var
 		self.qpn = qpn
-		self.integrator = Integrator(qpn,dim,ords)
+		self.integrator = Integrator(qpn,dim,ords,dofloc)
 		self.ords = ords
 		self.curr_sol = None
 		self.curr_errs = [None,None]
@@ -93,23 +93,11 @@ class SingleComponentVariable:
 		self.mesh.set_quadrature(self.integrator)
 		self.h = self.mesh.h
 
-		if zigzag:
-			self.interface_map = InterfaceMapping(
-									self.mesh,self.integrator,self.ords)
-			traps = self.interface_map.trapezoid_elements
-			tris = self.interface_map.triangle_elements
-			self.mesh.add_zigzag_elements(traps,tris)
+		# trapezoids/triangles are built by the patches (mesh.zigzag_elements)
+		# and integrated by self.integrator like every other element
+		self.interface_map = Empty
 
-			# zz_fills = self.interface_map.zigzag_ghost_fills
-
-			for p in self.mesh.patches:
-				for dof_id in p.dofs:
-					if p.dofs[dof_id].interface:
-						p.dofs[dof_id].update()#set_phi()
-		else:
-			self.interface_map = Empty
-
-		self.constraints = ConstraintOperator(self.mesh)#,zz_fills)
+		self.constraints = ConstraintOperator(self.mesh,integrator=self.integrator)
 
 		self.k = None
 		ops = ['mass','lap','helm','div','grad']
@@ -120,119 +108,47 @@ class SingleComponentVariable:
 		self.interior_list = []
 		self.view_list = []
 
-		# self._setup_mean_value()
+		self._setup_mean_value()
 
 	def _setup_mean_value(self):
 		myZs = []
 		for patch in self.mesh.patches:
-			num_dofs = len(patch.dofs)
-			myZ = np.zeros((num_dofs,1))
-
+			myZ = np.zeros((len(patch.dofs),1))
 			for e in patch.elements.values():
-				for quad_id,quad in enumerate(e.quads):
-					if quad:
-						for test_id,dof in enumerate(e.dof_list):
-							if e.regular:
-								phi_val = self.integrator.phi_vals[quad_id][test_id]
-								val = self.integrator._compute_product_integral(phi_val,volume=e.vol)
-							else:
-								val = self.interface_map.compute_func_integral(e,test_id,1,quad_id)
-							myZ[dof.ID,0] += val
+				for dof,val in zip(e.dof_list,self.integrator.element_phi_integrals(e)):
+					myZ[dof.ID,0] += val
 			myZs.append(myZ)
 
 		self.Z = np.vstack(myZs)
-		# vol = 1/2**self.dim
-		# for e in self.mesh.zigzag_elements:
-		# 	for quad_id,quad in enumerate(e.quads):
-		# 		if quad:
-		# 			j_det = e.get_usub_det(quad_id)
-		# 			for test_id,dof in enumerate(e.dof_list):
-		# 				phi_val = self.integrator.phi_vals[quad_id][test_id]
-		# 				# j_det = e.J_dets[quad_id]
-		# 				val = self.integrator._compute_product_integral(phi_val,volume=vol,jdet=j_det)
-		# 				self.Z[e.dof_ids[test_id],0] += val
-
 		self.zTc = self.constraints.spC.T.dot(self.Z)[:,0]
 		self.mean_value = sum(self.Z)
 
 	def sol(self, interpolants=None):
-
+		'''pointwise evaluation of sum_d interpolants[d] phi_d (full dof vector)'''
 		if interpolants is None:
 			return
 
 		def solution(loc):
 			e,dof_shift = self.mesh.loc_to_el(loc)
-			val = 0
-			for dof in set(e.dof_list):
-				dof_ID = dof.ID + (dof.h != self.h)*dof_shift
-				val += interpolants[dof_ID]*dof.phi(loc,el=e,glob=True)
-			# if e.regular:
-			# 	for dof in e.dof_list:
-			# 		val += interpolants[dof.ID+dof_shift]*dof.phi(loc,e)
-			# else:
-			# 	xi,eta = e.inv_transform(loc[0],loc[1])
-			# 	for local_id,dof in enumerate(e.dof_list):
-			# 		global_id = e.dof_ids[local_id]
-			# 		val += interpolants[global_id]*dof.phi([xi,eta],e,local_id)#phi_2d_ref(self.ords,xi,eta,1,id_map[local_id])
-			return val
+			coefs = [interpolants[dof.ID+dof_shift] for dof in e.dof_list]
+			return coefs @ self.integrator.element_phi_at(e,loc)
 		return solution
 
-	def _get_true_vals_at_quad_points(self):
-		if self.true_var_quad_vals == None:
-			tmp = [{},{}]
-			for p_id,p in enumerate(self.mesh.patches):
-				for e in p.elements.values():
-					if e.regular:
-						true_var_vals_e = self.integrator._evaluate_func_on_element(
-							self.varfunc,e.bounds)
-					else:
-						true_var_vals_e = self.interface_map.evaluate_func_on_element(
-							e,self.varfunc)
-					tmp[p_id][e.global_ID] = true_var_vals_e
-			# for e in self.mesh.zigzag_elements:
-			# 	true_var_vals_e = self.integrator._evaluate_func_on_element(self.varfunc,
-			# 								local_bounds,wrap=e.transform)
-			# 	tmp[2][e.global_ID] = true_var_vals_e
-
-			self.true_var_quad_vals = tmp
- 
 	def error(self,sol_vec):
-		if self.true_var_quad_vals == None:
-			self._get_true_vals_at_quad_points()
-
-		d_phi_ops = [self.integrator.phi_vals,self.interface_map.phi_vals]
-		errs = np.zeros(3)
-		norms = [2,1,'inf']
+		'''(L2, L1, Linf) of varfunc - sum_d sol_vec[d] phi_d over all elements'''
+		l2,l1,linf = 0,0,0
 		c_dof_shift = self.constraints.dof_id_shift
 		for p_id,p in enumerate(self.mesh.patches):
 			dof_shift = c_dof_shift*p_id
 			for e in p.elements.values():
-				d_phi = d_phi_ops[0] if e.regular else d_phi_ops[1][e.tri][e.map_type]
-				if e.regular: vol = e.h/2**self.dim
-				for q_id,q_bool in enumerate(e.quads):
-					if q_bool:
-						var_vals = self.true_var_quad_vals[p_id][e.global_ID][q_id]
-						varh_vals = np.zeros_like(var_vals)
-						for local_id, dof in enumerate(e.dof_list):
-							phi_vals = d_phi[q_id][local_id]
-							varh_vals += sol_vec[dof.ID+dof_shift]*phi_vals
-						
-						for j in range(3):
-							if e.regular:
-								errs[j] = self.integrator._compute_error_integral(
-												var_vals,varh_vals,vol,norms[j],errs[j])
-							else:
-								errs[j] = self.interface_map.compute_error_integral(
-									e,var_vals,varh_vals,q_id,norms[j],errs[j])
-
-
-		errs[0] = np.sqrt(errs[0])
-		return errs
+				coefs = [sol_vec[dof.ID+dof_shift] for dof in e.dof_list]
+				l2,l1,linf = self.integrator.element_errors(e,self.varfunc,coefs,(l2,l1,linf))
+		return np.array([np.sqrt(l2),l1,linf])
 
 	def evaluate_on_domain(self,func):
 		tmp = []
 		for e in self.mesh.all_elements:
-			x,y = e.mid
+			x,y = self.integrator.element_sample_point(e)
 			try:
 				tmp.append(func(x,y))
 			except:

@@ -2,19 +2,22 @@ import numpy as np
 from general_solve import element
 
 get_trap_map_type = {
-	'xside': lambda checks: [2,0][checks[0]],
-	'yside': lambda checks: [3,1][checks[1]]
+	'xside': lambda checks: [2,0][int(checks[0])],
+	'yside': lambda checks: [3,1][int(checks[1])]
 }
 
 # side centered
-class TrapSideElement(element.Element):
-	def __init__(self,ID,dim,inds,loc,h,ords,dofloc):
-		super().__init__(ID, dim, inds, loc, h, ords, cart=False)
+class TrapSideElement(element.TrapBase):
+	def __init__(self,ID,dim,inds,loc,h,ords,dofloc,maptype=None):
+		super().__init__(ID, dim, inds, loc, h, ords)
 		# self.K = self.x*self.h
 		# self.L = self.y*self.h
 
-		check = [round(4*self.x,12)%1==0, round(4*self.y,12)%1==0]
-		self.map_type = get_trap_map_type[dofloc](check)
+		if maptype is None: # legacy: interface lines at multiples of 1/4
+			check = [round(4*self.x,12)%1==0, round(4*self.y,12)%1==0]
+			maptype = get_trap_map_type[dofloc](check)
+		self.map_type = maptype
+		self.JK_scale = lambda *args: 1/self.h**2
 
 	def set_corners(self):
 		K,L,H = self.K,self.L,self.h
@@ -159,13 +162,14 @@ class TrapSideElement(element.Element):
 		return (A,B,C,1/self.h**2)
 
 # cell centered
-class TrapCellElement(element.Element):
+class TrapCellElement(element.TrapBase):
 	def __init__(self,ID,dim,inds,loc,h,ords,maptype):
-		super().__init__(ID, dim, inds, loc, h, ords, cart=False)
+		super().__init__(ID, dim, inds, loc, h, ords)
 		# self.K = self.x*self.h
 		# self.L = self.y*self.h
 
 		self.map_type = maptype
+		self.JK_scale = lambda *args: 4/self.h**2
 
 
 	def set_corners(self):

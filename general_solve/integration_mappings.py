@@ -15,6 +15,9 @@ def right_tri_map(omegazeta,id=None,j=0):
     return (alpha,beta)
 
 
+SIDE_SHEAR = True # False: dissertation G_k stretch maps (do not nest)
+CELL_SHEAR = True
+
 class SideMaps():
     def __init__(self,side):
         self.side = side
@@ -47,14 +50,68 @@ class SideMaps():
                          'qin':P_basic, 'qout':P_basic}
 
 
-        JK_basic = lambda v0v1,*args: (1,0,1,1)
+        # JKs return (A,B,C[,scale]): metric = scale*[[A,B/2],[B/2,C]] for h=1
+        JK_basic = lambda v0v1,*args: (1,0,1)
         self.JKs = {'tri':self.JK_tri,
                     'trap':self.JK_trap,
                     'quad':JK_basic,'qin':JK_basic,'qout':JK_basic}
 
-        self.JT_det_tri = lambda *args: 1/8
+        self.JT_det_tri = lambda *args: 1/4
 
+        # |det dT/dlocal| for h=1
+        Jdet_basic = lambda v0v1,*args: 1
+        self.Jdets = {'tri':self.JT_det_tri,
+                    'trap':self.JT_det_trap,
+                    'quad':Jdet_basic,'qin':Jdet_basic,'qout':Jdet_basic}
+
+    # Sheared inputs (SIDE_SHEAR): in the strip the coarse input is the square
+    # element input sheared along the interface, e.g. map 0:
+    #   xi = X, eta = Y - X/2   (X,Y relative to the element origin, units H)
+    # This is affine (reproduces polynomials), equals the square input on the
+    # coarse edge, and puts the coarse knots on fine dofs on the fine edge.
+    # Its knot line is the triangle's upper slant, so each trapezoid and
+    # triangle lies in one knot interval (triangle: eta or xi in [-1/2,0]).
     def P_tri(self,alphabeta,map_type):
+        if not SIDE_SHEAR: return self.P_tri_thesis(alphabeta,map_type)
+        alpha,beta = alphabeta
+        if map_type == 0:
+            return ((alpha+beta)/2, -alpha/2)
+        elif map_type == 1:
+            return (-beta/2, (alpha+beta)/2)
+        elif map_type == 2:
+            return (1-(alpha+beta)/2, -beta/2)
+        elif map_type == 3:
+            return (-alpha/2, 1-(alpha+beta)/2)
+        raise ValueError('invalid ID type')
+
+    def P_trap(self,nurho,map_type):
+        if not SIDE_SHEAR: return self.P_trap_thesis(nurho,map_type)
+        nu,rho = nurho
+        if map_type == 0:
+            return (nu/2, rho*(1-nu/2))
+        elif map_type == 1:
+            return (nu*(1-rho/2), rho/2)
+        elif map_type == 2:
+            return ((nu+1)/2, rho*(1+nu)/2)
+        elif map_type == 3:
+            return (nu*(1+rho)/2, (rho+1)/2)
+        raise ValueError('invalid ID type')
+
+    def JK_shear(self,local,map_type):
+        sg = -1 if map_type in [0,1] else 1
+        if map_type in [0,2]:
+            return 1, sg, 5/4
+        return 5/4, sg, 1
+
+    def JK_tri(self,alphabeta,map_type):
+        if SIDE_SHEAR: return self.JK_shear(alphabeta,map_type)
+        return self.JK_tri_thesis(alphabeta,map_type)
+
+    def JK_trap(self,nurho,map_type):
+        if SIDE_SHEAR: return self.JK_shear(nurho,map_type)
+        return self.JK_trap_thesis(nurho,map_type)
+
+    def P_tri_thesis(self,alphabeta,map_type):
         alpha,beta = alphabeta
         if map_type == 0:
             xi = (alpha+beta)/2
@@ -74,7 +131,7 @@ class SideMaps():
 
 
 
-    def JK_tri(self,alphabeta,map_type):
+    def JK_tri_thesis(self,alphabeta,map_type):
         alpha,beta = alphabeta
         Walpha = (2+2*alpha)/(2+alpha+beta)**2
         Wbeta = (2+2*beta)/(2+alpha+beta)**2
@@ -100,7 +157,7 @@ class SideMaps():
         return A,B,C
     
  
-    def P_trap(self,nurho,map_type):
+    def P_trap_thesis(self,nurho,map_type):
         nu,rho = nurho
         if map_type == 0:
             xi = nu/2
@@ -131,7 +188,7 @@ class SideMaps():
         else:
             raise ValueError('invalid ID type')
 
-    def JK_trap(self,nurho,map_type):
+    def JK_trap_thesis(self,nurho,map_type):
         nu,rho = nurho
         if map_type == 0:
             W = (4-8*rho)/(2+nu)**2+(2*rho-1)/(2+nu)
@@ -146,7 +203,7 @@ class SideMaps():
             A = 1
             C = W**2+4/(3-nu)**2
         elif map_type == 3:
-            W = (1-2*nu)/(3-nu)+(8*nu-4)/(3-rho)**2
+            W = (1-2*nu)/(3-rho)+(8*nu-4)/(3-rho)**2
             A = 4/(3-rho)**2+W**2
             C = 1
         else:
@@ -248,6 +305,7 @@ class SideMaps():
             rho = (zeta+1)/2
         else:
             raise ValueError('invalid ID type')
+        return (nu,rho)
 
 class CellMaps():
     def __init__(self):
@@ -271,7 +329,7 @@ class CellMaps():
                      'quad':[0,0,0,0],
                      'qin':[0,0,0,0],
                      'qout':[1,1,1,1]}
-        self.JT_det_tri = lambda *args: 1/4
+        self.JT_det_tri = lambda *args: 1/8
 
         P_basic = lambda v0v1,*args: v0v1
         self.wrappers = {'tri':self.P_tri,
@@ -279,12 +337,14 @@ class CellMaps():
                          'quad':P_basic,
                          'qin':P_basic, 'qout':P_basic}
 
-        JK_basic = lambda v0v1,*args: (1,0,1,0)
+        # JKs return (A,B,C[,scale]): metric = scale*[[A,B/2],[B/2,C]] for h=1
+        JK_basic = lambda v0v1,*args: (1,0,1)
         self.JKs = {'tri':self.JK_tri,
                     'trap':self.JK_trap,
                     'quad':JK_basic,'qin':JK_basic,'qout':JK_basic}
 
-        Jdet_basic = lambda v0v1,*args: (1,0,1,0)
+        # |det dT/dlocal| for h=1
+        Jdet_basic = lambda v0v1,*args: 1
         self.Jdets = {'tri':self.JT_det_tri,
                     'trap':self.JT_det_trap,
                     'quad':Jdet_basic,'qin':Jdet_basic,'qout':Jdet_basic}
@@ -292,7 +352,33 @@ class CellMaps():
 
 
 
+    # sheared inputs (CELL_SHEAR), same idea as SideMaps: the normal input is
+    # the dissertation's (xi = 2X over the quarter-width strip) and the
+    # tangential input is sheared, eta = Y - xi/2 (map 0), so the knots land on
+    # fine dofs on the fine edge and on the triangle slant inside the strip.
     def P_tri(self,alphabeta,map_type):
+        if CELL_SHEAR: return SideMaps.P_tri(self,alphabeta,map_type)
+        return self.P_tri_thesis(alphabeta,map_type)
+
+    def P_trap(self,nurho,map_type):
+        if CELL_SHEAR: return SideMaps.P_trap(self,nurho,map_type)
+        return self.P_trap_thesis(nurho,map_type)
+
+    def JK_shear(self,local,map_type):
+        sg = -1 if map_type in [0,1] else 1
+        if map_type in [0,2]:
+            return (1, sg, 1/2, 4)
+        return (1/2, sg, 1, 4)
+
+    def JK_tri(self,alphabeta,map_type):
+        if CELL_SHEAR: return self.JK_shear(alphabeta,map_type)
+        return self.JK_tri_thesis(alphabeta,map_type)
+
+    def JK_trap(self,nurho,map_type):
+        if CELL_SHEAR: return self.JK_shear(nurho,map_type)
+        return self.JK_trap_thesis(nurho,map_type)
+
+    def P_tri_thesis(self,alphabeta,map_type):
         alpha,beta = alphabeta
         if map_type == 0:
             xi = (alpha+beta)/2
@@ -310,7 +396,7 @@ class CellMaps():
             raise ValueError('invalid ID type')
         return (xi,eta)
 
-    def JK_tri(self,alphabeta,map_type):
+    def JK_tri_thesis(self,alphabeta,map_type):
         alpha,beta = alphabeta
         Walpha = (2+2*alpha)/(2+alpha+beta)**2
         Wbeta = (2+2*beta)/(2+alpha+beta)**2
@@ -335,7 +421,7 @@ class CellMaps():
         B = 2*W
         return (A,B,C,4)
 
-    def P_trap(self,nurho,map_type):
+    def P_trap_thesis(self,nurho,map_type):
         nu,rho = nurho
         if map_type == 0:
             xi = nu/2
@@ -367,7 +453,7 @@ class CellMaps():
         else:
             raise ValueError('invalid ID type')
 
-    def JK_trap(self,nurho,map_type):
+    def JK_trap_thesis(self,nurho,map_type):
         nu,rho = nurho
         if map_type == 0:
             W = (4-8*rho)/(2+nu)**2+(2*rho-1)/(2+nu)

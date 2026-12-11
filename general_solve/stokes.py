@@ -116,14 +116,9 @@ class StokesFlow:
 				F = np.zeros(num_dofs)
 
 				for e in patch.elements.values():
-					vol = (e.h/2)**self.dim
-					fvals = var.integrator._evaluate_func_on_element(ffunc,e.bounds)
-					for q_id,(quad,f_val) in enumerate(zip(e.quads,fvals)):
-						if quad:
-							for test_id,dof in enumerate(e.dof_list):
-								phi_val = var.integrator.phi_vals[q_id][test_id]
-								val = var.integrator._compute_product_integral(phi_val,f_val,vol)
-								F[dof.ID] += val
+					vals = var.integrator.element_load(e,ffunc)
+					for dof,val in zip(e.dof_list,vals):
+						F[dof.ID] += val
 				myFs.append(F)
 
 		# add rhs for second line of equation (0)

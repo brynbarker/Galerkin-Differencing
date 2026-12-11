@@ -82,8 +82,13 @@ class Mesh:
 				self.all_elements.append(p.elements[e_id])
 
 		self.zigzag_elements = []
+		for p in self.patches:
+			zz = getattr(p,'zigzag',None)
+			if zz:
+				self.zigzag_elements += list(zz[0])+list(zz[1])
 
 		self.dof_id_shift = len(coarse_patch.dofs)
+		self._el_hash = None
 
 	def add_zigzag_elements(self,traps,tris):
 		self.trapezoid_elements = traps
@@ -91,8 +96,9 @@ class Mesh:
 		self.zigzag_elements = traps+tris
 
 	def set_quadrature(self,integrator):
-		self.pts = np.array(integrator.points)
-		self.wts = np.array(integrator.weights)
+		# gauss rule on [-1,1] (used for the interface line integrals)
+		self.pts = np.array(integrator.points[0])
+		self.wts = np.array(integrator.weights[0])
  
 	def get_interface_lines(self):
 		pts,wts = ((self.pts+1)/2)*self.h/4, self.wts*self.h/8
@@ -133,21 +139,31 @@ class Mesh:
 
 		return point_arr,weight_arr,shift_arr
 
-	def loc_to_el(self,loc):
-		loc_patch_id = self.refinement.get_patch_id(loc)
-		shift = self.dof_id_shift if loc_patch_id else 0
-		try:
-			return self.patches[loc_patch_id]._get_element_from_loc(loc), shift
-		except:
-			# zigzag element
-			count = 0
-			for e in self.zigzag_elements:
-				count += 1
-				if e.check_loc(loc):
-					return e,shift
-			raise ValueError('cant find the element for this point ({},{})'.format(loc[0],loc[1]))
+	def _build_el_hash(self):
+		'''elements bucketed by the coarse cells their bounding boxes touch'''
+		self._el_hash = {}
+		for p_id,p in enumerate(self.patches):
+			for e in p.elements.values():
+				(x0,x1),(y0,y1) = e.bbox()
+				for i in range(int(np.floor(x0/self.h)),int(np.floor(x1/self.h))+1):
+					for j in range(int(np.floor(y0/self.h)),int(np.floor(y1/self.h))+1):
+						self._el_hash.setdefault((i,j),[]).append((p_id,e))
 
-	
+	def loc_to_el(self,loc):
+		'''element containing loc and the dof id shift of its patch.
+		Squares are tested first (only their active quadrants count), then
+		triangles, then trapezoids: the elements cover the domain exactly once,
+		so a point in an inactive half of a trapezoid belongs to a square.'''
+		if self._el_hash is None:
+			self._build_el_hash()
+		cell = (int(np.floor(loc[0]/self.h)),int(np.floor(loc[1]/self.h)))
+		cands = self._el_hash.get(cell,[])
+		order = lambda pe: 0 if pe[1].regular else (1 if pe[1].tri else 2)
+		for p_id,e in sorted(cands,key=order):
+			if e.contains(loc):
+				return e, self.dof_id_shift*p_id
+		raise ValueError('cant find the element for this point ({},{})'.format(loc[0],loc[1]))
+
 	def collapse_null_space(self):
 		sum_arrs = [p.sum_arr for p in self.patches]
 		if self.rtype == 'uniform':

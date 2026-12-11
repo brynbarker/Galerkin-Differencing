@@ -1,12 +1,26 @@
 import numpy as	np
 import matplotlib.pyplot as	plt
-from general_solve.element import Element,TriElement,TrapElement
+from general_solve.element import Element
+from general_solve.trapezoids import TrapCellElement, TrapSideElement
+from general_solve.triangles import TriCellElement, TriSideElement
 from general_solve.dof import DoF
 from general_solve import globals
+from general_solve import warp
 
 refinement_type	= {'uniform':0,
 				   'finecenter':1,
 				   'coarsecenter':2}
+
+def get_trap_element(dofloc,ID,dim,ind,loc,h,ords,maptype=None):
+	if dofloc == 'cell':
+		return TrapCellElement(ID,dim,ind,loc,h,ords,maptype)
+	else:
+		return TrapSideElement(ID,dim,ind,loc,h,ords,dofloc,maptype)
+def get_tri_element(dofloc,ID,dim,ind,loc,h,ords,maptype=None):
+	if dofloc == 'cell':
+		return TriCellElement(ID,dim,ind,loc,h,ords,maptype)
+	else:
+		return TriSideElement(ID,dim,ind,loc,h,ords,dofloc,maptype)
 
 class Patch:
 	def	__init__(self,N,dim,refinement_info,dtype,ords,level=0,ghost_off=False,eshft=0):
@@ -38,6 +52,8 @@ class Patch:
 			self.sum_arr = np.zeros((self.lens[1-self.comp],self.size))
 
 		self.ghost_off = ghost_off
+		self.warp = None
+		self.warp_count = 0
 
 		self._setup(eshft)
 
@@ -124,6 +140,9 @@ class Patch:
 				self.periodic_pairs[lookup_id] = pair_lookup_id
 			# if low:
 			#	self.corners.append(lookup_id)
+		# a dof outside [0,1) whose periodic partner is not in this patch is
+		# just a (ghost) dof, not a periodic image
+		self.periodic_pairs = {k:v for k,v in self.periodic_pairs.items() if v in self.dofs}
 		# print(self.sum_arr)
 		if globals.DEBUG:
 			plt.plot([0,0,1,1,0],[0,1,1,0,0],'k')
@@ -134,19 +153,46 @@ class Patch:
 				plt.plot(dof.x,dof.y,'o')
 			plt.show()
 
+		dofloc = 'cell'
+		if self.xside:
+			dofloc = 'xside'
+		if self.yside:
+			dofloc = 'yside'
+		if len(e_info) == 5:
+			self._setup_elements(e_info,eshft,dofloc)
+			self.warp = None
+			if self.level == 0 and warp.SPREAD:
+				self.warp = warp.build_warp(self,dofloc)
+				self.warp_count = warp.apply_warp(self,self.warp)
+			for dof in self.dofs.values():
+				dof.update()
+			self._setup_interface()
+			return
 		el_count = len(e_info[0])
 		trap_els,tri_els = [None],[]
 		for	id in range(el_count):
 			ind,loc,quads,extra	= e_info[0][id],e_info[1][id],e_info[2][id],e_info[3][id]
 			if extra:
-				newel =	TrapElement(id,self.dim,ind,np.array(loc),self.h,self.ords)
-				newel.set_corners(self.xside,self.yside)
+				# legacy path (side data, 3D); 2D zigzag meshes use _setup_elements
+				map_types = [None]
+				corner_tris = []
+				newel =	get_trap_element(dofloc,id,self.dim,ind,np.array(loc),self.h,self.ords,
+									maptype=map_types[0])
+				newel.set_corners()
 
 				if quads:
-					triel =	TriElement(len(tri_els)+el_count,
+					# corners get one triangle per interface edge
+					for map_type in map_types[1:]:
+						corner_tri = get_tri_element(dofloc,len(tri_els)+el_count,
+										self.dim,ind,np.array(loc),
+										self.h,self.ords,maptype=map_type)
+						corner_tri.set_corners()
+						tri_els.append(corner_tri)
+						corner_tris.append(corner_tri)
+					triel =	get_tri_element(dofloc,len(tri_els)+el_count,
 									self.dim,ind,np.array(loc),
-									self.h,self.ords)
-					triel.set_corners(self.xside,self.yside)
+									self.h,self.ords,maptype=map_types[0])
+					triel.set_corners()
 
 					el_lookup =	self._get_lookup_id_from_ind(triel.ind_shift)
 					if el_lookup in	self.elements:
@@ -175,6 +221,10 @@ class Patch:
 			if extra and quads:
 				self.elements[-el_lookup_id] = triel
 				self.alt_el[triel.ID] = -el_lookup_id
+				for corner_tri in corner_tris:
+					corner_key = (-el_lookup_id,corner_tri.map_type)
+					self.elements[corner_key] = corner_tri
+					self.alt_el[corner_tri.ID] = corner_key
 
 		for	e in self.elements.values():
 			if eshft > 0:
@@ -199,6 +249,61 @@ class Patch:
 		for dof in self.dofs.values():
 			dof.update()
 		self._setup_interface()
+
+	def _stencil_start(self,ind):
+		'''lookup id of the lower-left dof whose shape function has support
+		on the element at ind'''
+		return self._get_lookup_id_from_ind(ind)-self.Ls[0]-self.Ls[1]*self.lens[0]
+
+	def _register_element(self,el,key):
+		self.elements[key] = el
+		self.alt_el[el.ID] = key
+
+	def _setup_elements(self,e_info,eshft,dofloc):
+		'''elements from refinement e_data = [inds,locs,quads,extras,tris]:
+		extras is False (regular) or [map_type] (trapezoid), tris holds
+		(ind,loc,map_type,support). quads/support flag the element's
+		integration pieces (Integrator._subsections order). Each element stores the lookup ids of the dofs
+		whose shape functions have support over it; a triangle gets the union
+		of the stencils at its own index and at ind_shift.'''
+		inds,locs,quads,extras,tris = e_info
+		trap_els,tri_els = [],[]
+		for id,(ind,loc,qs,extra) in enumerate(zip(inds,locs,quads,extras)):
+			lookup = self._get_lookup_id_from_ind(ind)
+			if extra:
+				newel = get_trap_element(dofloc,id,self.dim,ind,np.array(loc,dtype=float),
+										 self.h,self.ords,maptype=extra[0])
+				newel.set_corners()
+				trap_els.append(newel)
+			else:
+				newel = Element(id,self.dim,ind,np.array(loc,dtype=float),self.h,self.ords)
+			newel.set_support(qs)
+			newel.add_dofs(self._stencil_start(ind),self.lens[0])
+			# a concave corner can hold two trapezoids at the same index
+			key = lookup if lookup not in self.elements else (lookup,getattr(newel,"map_type",None))
+			self._register_element(newel,key)
+
+		el_count = len(inds)
+		for k,(ind,loc,map_type,qs) in enumerate(tris):
+			triel = get_tri_element(dofloc,el_count+k,self.dim,ind,np.array(loc,dtype=float),
+									self.h,self.ords,maptype=map_type)
+			triel.set_corners()
+			triel.set_support(qs)
+			for m in [ind,triel.ind_shift]:
+				strt = self._stencil_start(m)
+				ids = [strt+self.lens[0]*ii+jj for ii in range(self.ords[1]+1)
+											   for jj in range(self.ords[0]+1)]
+				triel.add_lookup_ids(ids)
+			lookup = self._get_lookup_id_from_ind(ind)
+			key = -lookup if (lookup != 0 and -lookup not in self.elements) else (-lookup,map_type)
+			self._register_element(triel,key)
+			tri_els.append(triel)
+
+		for e in self.elements.values():
+			if eshft > 0:
+				e.set_global_ID(eshft)
+			e.update_dofs(self.dofs)
+		self.zigzag = [trap_els,tri_els]
 
 	def	_setup_interface(self):
 		inds,ghosts,zinds =	self.info[-1]

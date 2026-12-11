@@ -30,8 +30,8 @@ class Element:
 		else:
 			raise ValueError('dim must be 2 or 3')
 
-		self.K = self.x*self.h
-		self.L = self.y*self.h
+		self.K = self.x/self.h
+		self.L = self.y/self.h
 
 		self.bounds = []
 		for x in loc:
@@ -49,9 +49,15 @@ class Element:
 		x0,x1,y0,y1 = self.bounds
 		self.to_plot = [[x0,x1,x1,x0,x0],[y0,y0,y1,y1,y0]]
 
-		self.P = lambda nurho: nurho
-		self.JT_det = lambda *args: self.h**2
-		self.JK_scale = lambda *args: 1/self.h**2
+	# defaults as methods (not instance lambdas) so subclasses can override them
+	def P(self,nurho):
+		return nurho
+
+	def JT_det(self,*args):
+		return self.h**2
+
+	def JK_scale(self,*args):
+		return 1/self.h**2
 
 	def set_zigzag(self):
 		self.zigzag = True
@@ -135,6 +141,20 @@ class Element:
 		return check
 			# assert loc[d] >= self.dom[d][0] and loc[d] <= self.dom[d][1]
 	
+	def contains(self,xy,tol=1e-12):
+		'''xy lies in an active quadrant of this element'''
+		nu,rho = (xy[0]-self.x)/self.h,(xy[1]-self.y)/self.h
+		if not (-tol <= nu <= 1+tol and -tol <= rho <= 1+tol):
+			return False
+		quads = getattr(self,'quads',None)
+		if quads is None:
+			return True
+		q = int(nu >= .5) + 2*int(rho >= .5)
+		return bool(quads[q])
+
+	def bbox(self):
+		return [self.x,self.x+self.h],[self.y,self.y+self.h]
+
 	def get_dof_ids(self,id=None):
 		return self.dof_ids
 
@@ -145,6 +165,89 @@ class Element:
 
 		old_dof.remove_element(self.global_ID)
 		new_dof.add_element(self)
+
+class TrapBase(Element):
+	'''shared trapezoid bookkeeping: a trapezoid passes its dof lookup ids
+	on to the triangles that border it'''
+	def __init__(self,ID,dim,inds,loc,h,ords):
+		super().__init__(ID,dim,inds,loc,h,ords,cart=False)
+		self.tris = []
+
+	def add_tri(self,newtri):
+		if newtri not in self.tris:
+			self.tris.append(newtri)
+
+	def update_dofs(self,dofs):
+		super().update_dofs(dofs)
+		for tri in self.tris:
+			tri.add_lookup_ids(self.dof_lookup_ids)
+
+	def contains(self,xy,tol=1e-12):
+		'''xy lies in the trapezoid (active pieces are resolved by the mesh,
+		which tests squares before trapezoids)'''
+		nu,rho = self.Tinv(xy)
+		return -tol <= nu <= 1+tol and -tol <= rho <= 1+tol
+
+	def phi_input_global(self,x,y):
+		'''shape-function input coordinates (element frame) of the physical point'''
+		return self.P(self.Tinv((x,y)))
+
+	def phi_input_local(self,a,b):
+		return self.P((a,b))
+
+	def bbox(self):
+		c = [self.T(v) for v in [(0,0),(1,0),(1,1),(0,1)]]
+		xs,ys = zip(*c)
+		return [min(xs),max(xs)],[min(ys),max(ys)]
+
+class TriBase(Element):
+	'''shared triangle bookkeeping: a triangle has no dofs of its own, it
+	takes the union of the dofs of the two trapezoids it sits between:
+	the trapezoid at its own index and the one at ind_shift'''
+	def __init__(self,ID,dim,inds,loc,h,ords):
+		super().__init__(ID,dim,inds,loc,h,ords,cart=False)
+		self.tri = True
+		self.trap_count = 0
+		self.quads = [True,True] # support of its two integration pieces (left/right tri)
+
+	@property
+	def ind_shift(self):
+		# an explicitly set value wins; otherwise from the corner tables:
+		# map types 0/2 span y in [L-1/4,L+1/4] (neighbor below),
+		# 1/3 span x in [K-1/4,K+1/4] (neighbor left)
+		if getattr(self,'_ind_shift',None) is not None:
+			return self._ind_shift
+		i,j = self.ind[:2]
+		if self.map_type in [0,2]:
+			return [i-1,j]
+		return [i,j-1]
+
+	@ind_shift.setter
+	def ind_shift(self,val):
+		self._ind_shift = val
+
+	def contains(self,xy,tol=1e-12):
+		alpha,beta = self.Tinv(xy)
+		return alpha >= -tol and beta >= -tol and alpha+beta <= 1+tol
+
+	def phi_input_global(self,x,y):
+		'''shape-function input coordinates (element frame) of the physical point'''
+		return self.P(self.Tinv((x,y)))
+
+	def phi_input_local(self,a,b):
+		return self.P((a,b))
+
+	def bbox(self):
+		c = [self.T(v) for v in [(0,0),(1,0),(0,1)]]
+		xs,ys = zip(*c)
+		return [min(xs),max(xs)],[min(ys),max(ys)]
+
+	def add_lookup_ids(self,trap_lookup_ids):
+		self.trap_count += 1
+		for new_id in trap_lookup_ids:
+			if new_id not in self.dof_lookup_ids:
+				self.dof_lookup_ids.append(new_id)
+		self.dof_lookup_ids = sorted(self.dof_lookup_ids)
 
 abcd = {0:[(0,0),(1/2,1/4),(0,1),(0,-1/2)],
 		2:[(1/2,1/4),(1/2,-1/4),(0,1/2),(0,1/2)],
@@ -330,265 +433,265 @@ class NonCartElement(Element):
 		return xi_star,eta_star
 
 
-class TrapElement(NonCartElement):
-	def __init__(self,ID,dim,inds,loc,h,ords):
-		super().__init__(ID, dim, inds, loc, h, ords)
+# class TrapElement(NonCartElement):
+# 	def __init__(self,ID,dim,inds,loc,h,ords):
+# 		super().__init__(ID, dim, inds, loc, h, ords)
 
-		self.tri = False
-		self.tris = []
+# 		self.tri = False
+# 		self.tris = []
 
-	def add_tri(self,newtri):
-		self.tris.append(newtri)
+# 	def add_tri(self,newtri):
+# 		self.tris.append(newtri)
 	
-	def update_dofs(self,dofs):
-		super().update_dofs(dofs)
+# 	def update_dofs(self,dofs):
+# 		super().update_dofs(dofs)
 
-		for tri in self.tris:
-			tri.add_lookup_ids(self.dof_lookup_ids)
+# 		for tri in self.tris:
+# 			tri.add_lookup_ids(self.dof_lookup_ids)
 
-	def set_corners(self,xside,yside):
-		if xside:
-			corners = get_trap_corners(self.K,self.L,'xside',self.h)
-		elif yside:
-			corners = get_trap_corners(self.K,self.L,'yside',self.h)
-		else:
-			raise ValueError('not able to handle this case')
-		self._set_corners(corners)
-		# self.corners = [c for c in self.corners]
-		xa,xb,xc,xd = [n[0] for n in self.corners]
-		ya,yb,yc,yd = [n[1] for n in self.corners]
-		# self.x = xa
-		# self.y = ya
+# 	def set_corners(self,xside,yside):
+# 		if xside:
+# 			corners = get_trap_corners(self.K,self.L,'xside',self.h)
+# 		elif yside:
+# 			corners = get_trap_corners(self.K,self.L,'yside',self.h)
+# 		else:
+# 			raise ValueError('not able to handle this case')
+# 		self._set_corners(corners)
+# 		# self.corners = [c for c in self.corners]
+# 		xa,xb,xc,xd = [n[0] for n in self.corners]
+# 		ya,yb,yc,yd = [n[1] for n in self.corners]
+# 		# self.x = xa
+# 		# self.y = ya
 
-		self.to_plot = [[xa,xb,xd,xc,xa],[ya,yb,yd,yc,ya]]
-		# import matplotlib.pyplot as plt
-		# plt.plot(xa,ya,'o')
-		# plt.plot(xb,yb,'s')
-		# plt.plot(xc,yc,'^')
-		# plt.plot(xd,yd,'*')
-		# plt.show()
+# 		self.to_plot = [[xa,xb,xd,xc,xa],[ya,yb,yd,yc,ya]]
+# 		# import matplotlib.pyplot as plt
+# 		# plt.plot(xa,ya,'o')
+# 		# plt.plot(xb,yb,'s')
+# 		# plt.plot(xc,yc,'^')
+# 		# plt.plot(xd,yd,'*')
+# 		# plt.show()
 
-		if xb==xd:
-			if ya < yb:
-				self.map_type = 0
-				# self.check_loc = lambda x: (xa<=x[0]<=xb) and (x[0]-xa<=2*(x[1]-ya)<=xa-x[0]+4*self.h)
-				# self.x0, self.y0 = self.x, self.y
-				self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb+t],[yc-t,yd-t]]
-			else:
-				self.map_type = 2
-				# self.check_loc = lambda x: (xa<=x[0]<=xb) and (xa-x[0]<=2*(x[1]-ya)<=x[0]-xa+2*self.h)
-				# self.x0, self.y0 = self.x-self.h/2, self.y-self.h/4
-				self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb+t],[yc-t,yd-t]]
-			# self.mid = [(xa+xb)/2,(ya+yc)/2]
+# 		if xb==xd:
+# 			if ya < yb:
+# 				self.map_type = 0
+# 				# self.check_loc = lambda x: (xa<=x[0]<=xb) and (x[0]-xa<=2*(x[1]-ya)<=xa-x[0]+4*self.h)
+# 				# self.x0, self.y0 = self.x, self.y
+# 				self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb+t],[yc-t,yd-t]]
+# 			else:
+# 				self.map_type = 2
+# 				# self.check_loc = lambda x: (xa<=x[0]<=xb) and (xa-x[0]<=2*(x[1]-ya)<=x[0]-xa+2*self.h)
+# 				# self.x0, self.y0 = self.x-self.h/2, self.y-self.h/4
+# 				self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb+t],[yc-t,yd-t]]
+# 			# self.mid = [(xa+xb)/2,(ya+yc)/2]
 
-		else:
-			if xa < xc:
-				self.map_type = 1
-				# self.check_loc = lambda x: (ya<=x[1]<=yb) and (x[1]-ya<=2*(x[0]-xa)<=ya-x[1]+4*self.h)
-				self.fill = lambda t: [[xa+t,xc,xd,xb-t],[ya+t]*4,[ya+t,yc-t,yc-t,ya+t]]
-				# self.x0, self.y0 = self.x-self.h/4, self.y-self.h/2
-			else:
-				self.map_type = 3
-				# self.check_loc = lambda x: (ya<=x[1]<=yb) and (ya-x[1]<=2*(x[0]-xa)<=x[1]-ya+2*self.h)
-				self.fill = lambda t: [[xc+t,xa,xb,xd-t],[yc-t,ya+t,ya+t,yc-t],[yc-t]*4]
-				# self.x0, self.y0 = self.x, self.y
-			# self.mid = [(xa+xc)/2,(ya+yb)/2]
+# 		else:
+# 			if xa < xc:
+# 				self.map_type = 1
+# 				# self.check_loc = lambda x: (ya<=x[1]<=yb) and (x[1]-ya<=2*(x[0]-xa)<=ya-x[1]+4*self.h)
+# 				self.fill = lambda t: [[xa+t,xc,xd,xb-t],[ya+t]*4,[ya+t,yc-t,yc-t,ya+t]]
+# 				# self.x0, self.y0 = self.x-self.h/4, self.y-self.h/2
+# 			else:
+# 				self.map_type = 3
+# 				# self.check_loc = lambda x: (ya<=x[1]<=yb) and (ya-x[1]<=2*(x[0]-xa)<=x[1]-ya+2*self.h)
+# 				self.fill = lambda t: [[xc+t,xa,xb,xd-t],[yc-t,ya+t,ya+t,yc-t],[yc-t]*4]
+# 				# self.x0, self.y0 = self.x, self.y
+# 			# self.mid = [(xa+xc)/2,(ya+yb)/2]
 
-		# ksh,lsh = corner_shift[self.map_type]
-		# self.K,self.L = self.x/self.h-ksh, self.y/self.h-lsh
-
-
-	def transform(self,nu,rho):
-		(ax,ay),(bx,by),(cx,cy),(dx,dy) = abcd[self.map_type]
-
-		x = self.h*(self.K+ax+bx*nu+cx*rho+dx*nu*rho)
-		y = self.h*(self.L+ay+by*nu+cy*rho+dy*nu*rho)
-		return x,y
-
-	def inv_transform(self,x,y):
-		nu_ind,rho_ind = self.map_type%2,self.map_type%2==0
-		xnum,ynum,cnum,cden,xden,yden = inv[self.map_type]
-
-		pars = [x/self.h-self.K,y/self.h-self.L]
-		main = 2*(pars[nu_ind]+cnum)
-
-		num = xnum*pars[0]+ynum*pars[1]+cnum
-		den = cden+xden*pars[0]+yden*pars[1]
-
-		vars = [main,num/den]
-		nu = vars[nu_ind]
-		rho = vars[rho_ind]
-		return nu,rho
-
-	def check_loc(self,loc):
-		nu,rho = self.inv_transform(loc[0],loc[1])
-		return 0 <= nu <= 1 and 0 <= rho <= 1
-		# return min(alpha,beta,1-alpha-beta)>=0
+# 		# ksh,lsh = corner_shift[self.map_type]
+# 		# self.K,self.L = self.x/self.h-ksh, self.y/self.h-lsh
 
 
-	def gtransform(self,nu,rho):
-		(ax,ay),(bx,by),(cx,cy),(dx,dy) = gabcd[self.map_type]
+# 	def transform(self,nu,rho):
+# 		(ax,ay),(bx,by),(cx,cy),(dx,dy) = abcd[self.map_type]
 
-		x = self.h*(self.K+ax+bx*nu+cx*rho+dx*nu*rho)
-		y = self.h*(self.L+ay+by*nu+cy*rho+dy*nu*rho)
-		return x,y
+# 		x = self.h*(self.K+ax+bx*nu+cx*rho+dx*nu*rho)
+# 		y = self.h*(self.L+ay+by*nu+cy*rho+dy*nu*rho)
+# 		return x,y
 
-	def phi_input_local(self,nu,rho,i=0,j=0):
-		ind0,ind1 = self.map_type%2,self.map_type%2==0
-		vars = [nu,rho]
-		v0,v1 = vars[ind0],vars[ind1]
+# 	def inv_transform(self,x,y):
+# 		nu_ind,rho_ind = self.map_type%2,self.map_type%2==0
+# 		xnum,ynum,cnum,cden,xden,yden = inv[self.map_type]
+
+# 		pars = [x/self.h-self.K,y/self.h-self.L]
+# 		main = 2*(pars[nu_ind]+cnum)
+
+# 		num = xnum*pars[0]+ynum*pars[1]+cnum
+# 		den = cden+xden*pars[0]+yden*pars[1]
+
+# 		vars = [main,num/den]
+# 		nu = vars[nu_ind]
+# 		rho = vars[rho_ind]
+# 		return nu,rho
+
+# 	def check_loc(self,loc):
+# 		nu,rho = self.inv_transform(loc[0],loc[1])
+# 		return 0 <= nu <= 1 and 0 <= rho <= 1
+# 		# return min(alpha,beta,1-alpha-beta)>=0
+
+
+# 	def gtransform(self,nu,rho):
+# 		(ax,ay),(bx,by),(cx,cy),(dx,dy) = gabcd[self.map_type]
+
+# 		x = self.h*(self.K+ax+bx*nu+cx*rho+dx*nu*rho)
+# 		y = self.h*(self.L+ay+by*nu+cy*rho+dy*nu*rho)
+# 		return x,y
+
+# 	def phi_input_local(self,nu,rho,i=0,j=0):
+# 		ind0,ind1 = self.map_type%2,self.map_type%2==0
+# 		vars = [nu,rho]
+# 		v0,v1 = vars[ind0],vars[ind1]
 		
-		if self.map_type < 2:
-			c_main = 0
-			a,b,c,d = 0,1,2,-1
-			den = [2,1]
-		else:
-			c_main = 1
-			a,b,c,d = 1,-1,1,1
-			den = [3,-1]
+# 		if self.map_type < 2:
+# 			c_main = 0
+# 			a,b,c,d = 0,1,2,-1
+# 			den = [2,1]
+# 		else:
+# 			c_main = 1
+# 			a,b,c,d = 1,-1,1,1
+# 			den = [3,-1]
 
-		main = (v0+c_main)/2
-		other = (a+b*v0+c*v1+d*v0*v1)/(den[0]+den[1]*v0)
+# 		main = (v0+c_main)/2
+# 		other = (a+b*v0+c*v1+d*v0*v1)/(den[0]+den[1]*v0)
 
-		stars = [main,other]
-		xi_star = stars[ind0]
-		eta_star = stars[ind1]
-		return xi_star+i,eta_star+j
+# 		stars = [main,other]
+# 		xi_star = stars[ind0]
+# 		eta_star = stars[ind1]
+# 		return xi_star+i,eta_star+j
 
-	def phi_input_global(self,x,y,i=0,j=0):
-		xi_star,eta_star = self.ginv_transform(x,y)
-		return xi_star+i,eta_star+j
+# 	def phi_input_global(self,x,y,i=0,j=0):
+# 		xi_star,eta_star = self.ginv_transform(x,y)
+# 		return xi_star+i,eta_star+j
 
-class TriElement(NonCartElement):
-	def __init__(self,ID,dim,inds,loc,h,ords,sh_dim=0):
-		super().__init__(ID, dim, inds, loc, h, ords)
-		# self.dof_len -= 1
-		self.tri = True
-		self.quads = {}
-		self.trap_count = 0
-
-
-
-	# def add_traps(self,trap_list):
-	# 	self.traps = []
-	# 	for trap in trap_list:
-	# 		if trap is not None:
-	# 			if (trap.K==self.K) or (trap.L==self.L):
-	# 				self.traps.append(trap)
-
-	def add_lookup_ids(self,trap_lookup_ids):
-		self.trap_count += 1
-		for new_id in trap_lookup_ids:
-			if new_id not in self.dof_lookup_ids:
-				self.dof_lookup_ids.append(new_id)
-		self.dof_lookup_ids = sorted(self.dof_lookup_ids)
+# class TriElement(NonCartElement):
+# 	def __init__(self,ID,dim,inds,loc,h,ords,sh_dim=0):
+# 		super().__init__(ID, dim, inds, loc, h, ords)
+# 		# self.dof_len -= 1
+# 		self.tri = True
+# 		self.quads = {}
+# 		self.trap_count = 0
 
 
-	def set_corners(self,xside,yside):
-		if xside:
-			self.ind_shift = [self.ind[0]-1,self.ind[1]]
-			corners = get_tri_corners(self.K,self.L,'xside',self.h)
-		elif yside:
-			self.ind_shift = [self.ind[0],self.ind[1]-1]
-			corners = get_tri_corners(self.K,self.L,'yside',self.h)
-		else:
-			raise ValueError('not able to handle this case')
-		self._set_corners(corners)
-		# self.corners = [c for c in self.corners]
-		xa,xb,xc = [n[0] for n in self.corners]
-		ya,yb,yc = [n[1] for n in self.corners]
+
+# 	# def add_traps(self,trap_list):
+# 	# 	self.traps = []
+# 	# 	for trap in trap_list:
+# 	# 		if trap is not None:
+# 	# 			if (trap.K==self.K) or (trap.L==self.L):
+# 	# 				self.traps.append(trap)
+
+# 	def add_lookup_ids(self,trap_lookup_ids):
+# 		self.trap_count += 1
+# 		for new_id in trap_lookup_ids:
+# 			if new_id not in self.dof_lookup_ids:
+# 				self.dof_lookup_ids.append(new_id)
+# 		self.dof_lookup_ids = sorted(self.dof_lookup_ids)
 
 
-		self.to_plot = [[xa,xb,xc,xa],[ya,yb,yc,ya]]
+# 	def set_corners(self,xside,yside):
+# 		if xside:
+# 			self.ind_shift = [self.ind[0]-1,self.ind[1]]
+# 			corners = get_tri_corners(self.K,self.L,'xside',self.h)
+# 		elif yside:
+# 			self.ind_shift = [self.ind[0],self.ind[1]-1]
+# 			corners = get_tri_corners(self.K,self.L,'yside',self.h)
+# 		else:
+# 			raise ValueError('not able to handle this case')
+# 		self._set_corners(corners)
+# 		# self.corners = [c for c in self.corners]
+# 		xa,xb,xc = [n[0] for n in self.corners]
+# 		ya,yb,yc = [n[1] for n in self.corners]
 
-		if xb==xc:
-			self.map_type = 0
-			self.fill = lambda t: [[xa+t,xb-t],[ya,yb+t],[ya,yc-t]]
-		elif xa==xc:
-			self.map_type = 2
-			self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb],[yc-t,yb]]
-		elif yb==yc:
-			self.map_type = 1
-			self.fill = lambda t: [[xb+t,xa,xc-t],[yb-t,ya+t,yc-t],[yb-t]*3]
-		else:
-			assert ya==yb
-			self.map_type = 3
-			self.fill = lambda t: [[xa+t,xc,xb-t],[ya+t]*3,[ya+t,yc-t,ya+t]]
 
-		# ksh,lsh = tri_corner_shift[self.map_type]
-		# self.K,self.L = self.x/self.h-ksh, self.y/self.h-lsh
+# 		self.to_plot = [[xa,xb,xc,xa],[ya,yb,yc,ya]]
 
-	def inv_transform(self,x,y):
-		xa,ya,ca,xb,yb,cb = ab[self.map_type]
-		xfrac,yfrac = x/self.h-self.K, y/self.h-self.L
-		alpha = xa*xfrac+ya*yfrac+ca
-		beta = xb*xfrac+yb*yfrac+cb
-		return alpha,beta
+# 		if xb==xc:
+# 			self.map_type = 0
+# 			self.fill = lambda t: [[xa+t,xb-t],[ya,yb+t],[ya,yc-t]]
+# 		elif xa==xc:
+# 			self.map_type = 2
+# 			self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb],[yc-t,yb]]
+# 		elif yb==yc:
+# 			self.map_type = 1
+# 			self.fill = lambda t: [[xb+t,xa,xc-t],[yb-t,ya+t,yc-t],[yb-t]*3]
+# 		else:
+# 			assert ya==yb
+# 			self.map_type = 3
+# 			self.fill = lambda t: [[xa+t,xc,xb-t],[ya+t]*3,[ya+t,yc-t,ya+t]]
 
-	def check_loc(self,loc):
-		alpha,beta = self.inv_transform(loc[0],loc[1])
-		return min(alpha,beta,1-alpha-beta)>=0
+# 		# ksh,lsh = tri_corner_shift[self.map_type]
+# 		# self.K,self.L = self.x/self.h-ksh, self.y/self.h-lsh
 
-	def transform(self,alpha,beta):
-		s0,s1,xc,yc = cstar[self.map_type]
-		xind,yind = self.map_type%2,self.map_type%2==0
-		# sgn = 1 if self.map_type<2 else -1
+# 	def inv_transform(self,x,y):
+# 		xa,ya,ca,xb,yb,cb = ab[self.map_type]
+# 		xfrac,yfrac = x/self.h-self.K, y/self.h-self.L
+# 		alpha = xa*xfrac+ya*yfrac+ca
+# 		beta = xb*xfrac+yb*yfrac+cb
+# 		return alpha,beta
 
-		# v0 = sgn*self.h*(alpha+beta)/2
-		# v1 = self.h*(alpha-beta)/4
-		v0 = s0*(alpha+beta)/2
-		v1 = s1*(alpha-beta)/4
-		vars = [v0,v1]
+# 	def check_loc(self,loc):
+# 		alpha,beta = self.inv_transform(loc[0],loc[1])
+# 		return min(alpha,beta,1-alpha-beta)>=0
 
-		x = self.h * (vars[xind] + self.K+xc)
-		y = self.h * (vars[yind] + self.L+yc)
-		return x,y
+# 	def transform(self,alpha,beta):
+# 		s0,s1,xc,yc = cstar[self.map_type]
+# 		xind,yind = self.map_type%2,self.map_type%2==0
+# 		# sgn = 1 if self.map_type<2 else -1
 
-	def ginv_transform(self, x, y):
-		# xb,yb,cb = ab[self.map_type][-3:]
-		# xs,ys,cs = shift_coefs[self.map_type]
-		X,Y = x/self.h-self.K,y/self.h-self.L
-		stars = list(super().ginv_transform(x, y))
-		dn = [1,1] if self.map_type < 2 else [2,-1]
-		if self.map_type %2:
-			other = 2*X/(dn[0]+dn[1]*Y)
-		else:
-			other = 2*Y/(dn[0]+dn[1]*X)
-		# shift = beta/(2+beta)
-		# shift = shft/(2+shft)
+# 		# v0 = sgn*self.h*(alpha+beta)/2
+# 		# v1 = self.h*(alpha-beta)/4
+# 		v0 = s0*(alpha+beta)/2
+# 		v1 = s1*(alpha-beta)/4
+# 		vars = [v0,v1]
 
-		stars[1-self.map_type%2] = other
-		xi_star,eta_star = stars
-		return xi_star, eta_star
+# 		x = self.h * (vars[xind] + self.K+xc)
+# 		y = self.h * (vars[yind] + self.L+yc)
+# 		return x,y
 
-	def phi_input_local(self,alpha,beta):
-		tmp = (alpha+beta)/2
-		main = tmp if self.map_type<2 else 1-tmp
-		if self.map_type in [1,2]:
-			other = (alpha-beta)/(2+alpha+beta)#-beta/(2+beta)
-		else:
-			other = (beta-alpha)/(2+alpha+beta)#-alpha/(2+alpha)
+# 	def ginv_transform(self, x, y):
+# 		# xb,yb,cb = ab[self.map_type][-3:]
+# 		# xs,ys,cs = shift_coefs[self.map_type]
+# 		X,Y = x/self.h-self.K,y/self.h-self.L
+# 		stars = list(super().ginv_transform(x, y))
+# 		dn = [1,1] if self.map_type < 2 else [2,-1]
+# 		if self.map_type %2:
+# 			other = 2*X/(dn[0]+dn[1]*Y)
+# 		else:
+# 			other = 2*Y/(dn[0]+dn[1]*X)
+# 		# shift = beta/(2+beta)
+# 		# shift = shft/(2+shft)
 
-		xi_ind,eta_ind = self.map_type%2,self.map_type%2==0
-		vars = [main,other]
-		xi_star = vars[xi_ind]
-		eta_star = vars[eta_ind]
-		return xi_star,eta_star
+# 		stars[1-self.map_type%2] = other
+# 		xi_star,eta_star = stars
+# 		return xi_star, eta_star
 
-	def phi_input_global(self,x,y):
-		return self.ginv_transform(x,y)
+# 	def phi_input_local(self,alpha,beta):
+# 		tmp = (alpha+beta)/2
+# 		main = tmp if self.map_type<2 else 1-tmp
+# 		if self.map_type in [1,2]:
+# 			other = (alpha-beta)/(2+alpha+beta)#-beta/(2+beta)
+# 		else:
+# 			other = (beta-alpha)/(2+alpha+beta)#-alpha/(2+alpha)
 
-	# def _order_dofs(self,tmp_list):
+# 		xi_ind,eta_ind = self.map_type%2,self.map_type%2==0
+# 		vars = [main,other]
+# 		xi_star = vars[xi_ind]
+# 		eta_star = vars[eta_ind]
+# 		return xi_star,eta_star
 
-	# 	A,B,C,e0,e1 = tmp_list
-	# 	if self.map_type < 2:
-	# 		self.dof_list = [e0,e1,A,B,C]#A,B,e1,C,D]
-	# 		self.ref_shifts = [[-1,(1,-1,1)],[-1,(1,-1,0)],[0,None],[1,(0,1,0)],[1,(0,1,1)]]
-	# 	else:
-	# 		self.dof_list = [e0,e1,A,C,B]#,D]
-	# 		self.ref_shifts = [[-1,(1,-1,1)],[-1,(1,-1,0)],[0,(0,1,0)],[0,(0,1,1)],[1,None]]
+# 	def phi_input_global(self,x,y):
+# 		return self.ginv_transform(x,y)
 
-	# 	self.local_dof_ids = [dof.ID for dof in self.dof_list]
+# 	# def _order_dofs(self,tmp_list):
+
+# 	# 	A,B,C,e0,e1 = tmp_list
+# 	# 	if self.map_type < 2:
+# 	# 		self.dof_list = [e0,e1,A,B,C]#A,B,e1,C,D]
+# 	# 		self.ref_shifts = [[-1,(1,-1,1)],[-1,(1,-1,0)],[0,None],[1,(0,1,0)],[1,(0,1,1)]]
+# 	# 	else:
+# 	# 		self.dof_list = [e0,e1,A,C,B]#,D]
+# 	# 		self.ref_shifts = [[-1,(1,-1,1)],[-1,(1,-1,0)],[0,(0,1,0)],[0,(0,1,1)],[1,None]]
+
+# 	# 	self.local_dof_ids = [dof.ID for dof in self.dof_list]
 
 class PseudoElement:
 	def __init__(self):

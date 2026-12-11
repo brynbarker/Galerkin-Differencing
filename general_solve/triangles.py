@@ -2,23 +2,32 @@ import numpy as np
 from general_solve import element
 
 get_tri_map_type = {
-	'xside': lambda checks: [2,0][checks[0]],
-	'yside': lambda checks: [3,1][checks[1]]
+	'xside': lambda checks: [2,0][int(checks[0])],
+	'yside': lambda checks: [3,1][int(checks[1])]
 }
 
 # side centered
-class TriSideElement(element.Element):
-	def __init__(self,ID,dim,inds,loc,h,ords,dofloc):
-		super().__init__(ID, dim, inds, loc, h, ords, cart=False)
+class TriSideElement(element.TriBase):
+	def __init__(self,ID,dim,inds,loc,h,ords,dofloc,maptype=None):
+		super().__init__(ID, dim, inds, loc, h, ords)
 	# def __init__(self,ID,K,L,h):
 		self.ID = ID
 		# self.K = self.x/self.h
 		# self.L = self.y/self.h
+		if dofloc=='xside':
+			self.ind_shift = [self.ind[0]-1,self.ind[1]]
+		elif dofloc=='yside':
+			self.ind_shift = [self.ind[0],self.ind[1]-1]
+		else:
+			raise ValueError('not able to handle this case')
 
-		check = [round(4*self.x,8)%1==0, round(4*self.y,8)%1==0]
-		self.map_type = get_tri_map_type[dofloc](check)
+		if maptype is None: # legacy: interface lines at multiples of 1/4
+			check = [round(4*self.x,8)%1==0, round(4*self.y,8)%1==0]
+			maptype = get_tri_map_type[dofloc](check)
+		self.map_type = maptype
 
-		self.JT_det = lambda *args: self.h**2/8
+		self.tri = True
+		self.JT_det = lambda *args: self.h**2/4 # |det T|
 		self.JK_scale = lambda *args: 1/self.h**2
 
 	def set_corners(self):
@@ -134,16 +143,17 @@ class TriSideElement(element.Element):
 		return (A,B,C,1/self.h**2)
 
 # cell centered
-class TriCellElement(element.Element):
+class TriCellElement(element.TriBase):
 	def __init__(self,ID,dim,inds,loc,h,ords,maptype):
-		super().__init__(ID, dim, inds, loc, h, ords, cart=False)
+		super().__init__(ID, dim, inds, loc, h, ords)
 		# self.ID = ID
 		# self.K = self.x/self.h
 		# self.L = self.y/self.h
 
 		self.map_type = maptype
+		self.tri = True
 
-		self.JT_det = lambda *args: self.h**2/4
+		self.JT_det = lambda *args: self.h**2/8 # |det T|
 		self.JK_scale = lambda *args: 4/self.h**2
 
 	def set_corners(self):

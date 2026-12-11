@@ -35,8 +35,22 @@ class DifferentialOperator:
 		if len(self.blocks) == self.dim:
 			return 
 
-		if self.lookup is None:
+		if getattr(self,'kind',None) is None and self.lookup is None:
 			print('operator quantities not specified')
+			return
+
+		if getattr(self,'kind',None) is not None:
+			# stiffness/mass: element matrices from the integrator (all element types)
+			for patch in self.mesh.patches:
+				size = len(patch.dofs)
+				Ar, Ac, Ad = [],[],[]
+				for e in patch.elements.values():
+					Ke = self.integrator.element_matrix(e,self.kind)
+					ids = [dof.ID for dof in e.dof_list]
+					Ar += [i for i in ids for _ in ids]
+					Ac += ids*len(ids)
+					Ad += list(Ke.flatten())
+				self.blocks.append(sparse.coo_array((Ad,(Ar,Ac)),shape=(size,size)))
 			return
 
 		for test_size,patch in zip(self.test_sizes,self.mesh.patches):
@@ -70,36 +84,15 @@ class DifferentialOperator:
 			 [None,self.blocks[1]*scale1]]),format='csc')
 
 	def _build_force(self,ffunc):
-		# if self.F is not None:
-			# return 
-
+		'''F_a = int f phi_a over every element (squares, trapezoids, triangles)'''
 		myFs = []
-
-		self.d_dofid_to_e_list = {0:{},1:{}}
-		for p_id,patch in enumerate(self.mesh.patches):
-			num_dofs = len(patch.dofs)
-			F = np.zeros(num_dofs)
-
-
+		for patch in self.mesh.patches:
+			F = np.zeros(len(patch.dofs))
 			for e in patch.elements.values():
-				vol = (e.h/2)**self.dim
-				if e.regular:
-					fvals = self.integrator._evaluate_func_on_element(ffunc,e.bounds)
-				else:
-					fvals = self.coupler.evaluate_func_on_element(e,ffunc)
-				for test_id,dof in enumerate(e.dof_list):
-					for quad_id,quad in enumerate(e.quads):
-						if quad:
-							f_val = fvals[quad_id]
-
-							if e.regular:
-								phi_val = self.integrator.phi_vals[quad_id][test_id]
-								val = self.integrator._compute_product_integral(phi_val,f_val,vol)
-							else:
-								val = self.coupler.compute_func_integral(e,test_id,f_val,quad_id)
-							F[dof.ID] += val
+				vals = self.integrator.element_load(e,ffunc)
+				for dof,val in zip(e.dof_list,vals):
+					F[dof.ID] += val
 			myFs.append(F)
-
 		self.F = np.hstack(myFs)
 
 	def set_solution_coef_vector(self,coef_vec):
@@ -122,8 +115,7 @@ class LaplaceOperator(DifferentialOperator):
 		super().__init__(mesh,integrator,coupler)
 		self.mu = mu 
 
-		self.lookup = integrator.get_k_vals()
-		self.zigzag_lookup = coupler.get_lookup_vals(True)
+		self.kind = 'k'
 
 	def _build_system(self):
 		super()._build_system(scale0=self.mu,scale1=self.mu)
@@ -135,12 +127,10 @@ class LaplaceOperator(DifferentialOperator):
 class ProjectionOperator(DifferentialOperator):
 	def __init__(self,mesh,integrator,coupler):
 		super().__init__(mesh,integrator,coupler)
-		scales = [p.h**self.mesh.dim for p in self.mesh.patches]
-		self.scale0 = scales[0]
-		self.scale1 = scales[1]
-
-		self.lookup = integrator.get_m_vals()
-		self.zigzag_lookup = coupler.get_lookup_vals(False)
+		# element mass matrices already carry the h^dim scaling
+		self.scale0 = 1
+		self.scale1 = 1
+		self.kind = 'm'
 
 	def _build_system(self):
 		super()._build_system(scale0=self.scale0,scale1=self.scale1)
