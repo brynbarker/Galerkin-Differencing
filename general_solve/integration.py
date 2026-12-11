@@ -40,7 +40,7 @@ def test_inds(ords,key,op):
 	return [(i,j) for i in rows for j in cols]
 
 def is_warped(el):
-	return getattr(el,'warp',None) is not None
+	return getattr(el,'warp',None) is not None or getattr(el,'warp2',None) is not None
 
 def warp_eval(warp,u):
 	'''(s, ds/du, d, dd/du) of a warped square at normal input u'''
@@ -259,7 +259,7 @@ class Integrator:
 		'''int_el func phi_a for every dof of el'''
 		if is_warped(el):
 			pts,wts,phi,grad = self._warp_quad(el)
-			fv = np.array([func(*el.T(q)) for q in pts])
+			fv = np.array([func(*xy) for xy in self._warp_xy(el,pts)])
 			return phi @ (fv*wts)*el.h**self.dim
 		vec = 0
 		for key,side_id,op in self.active_subsections(el):
@@ -279,7 +279,7 @@ class Integrator:
 		if is_warped(el):
 			pts,wts,phi,grad = self._warp_quad(el)
 			jw = wts*el.h**self.dim
-			fv = np.array([func(*el.T(q)) for q in pts])
+			fv = np.array([func(*xy) for xy in self._warp_xy(el,pts)])
 			diff = np.abs(fv - coefs @ phi)
 			return l2+np.sum(diff**2*jw),l1+np.sum(diff*jw),max(linf,diff.max())
 		for key,side_id,op in self.active_subsections(el):
@@ -303,8 +303,17 @@ class Integrator:
 			return local
 		return self.map_class.wrappers[key](local,el.map_type)
 
+	def _warp_xy(self,el,pts):
+		'''physical points of a warped element's quadrature points'''
+		if getattr(el,'warp2',None) is not None:
+			return pts
+		return [el.T(q) for q in pts]
+
 	def element_phi_at(self,el,xy):
 		'''values at xy of the shape functions of the dofs of el'''
+		if getattr(el,'warp2',None) is not None:
+			from general_solve import warp2d
+			return warp2d.element_phi_at(el,xy)
 		xi,eta = self._input_coords(el,xy)
 		return np.array([self.phi(xi,eta,ind) for ind in element_inds(el,self.ords)])
 
@@ -367,6 +376,9 @@ class Integrator:
 		cache = getattr(el,'_warp_cache',None)
 		if cache is not None:
 			return cache
+		if getattr(el,'warp2',None) is not None:
+			from general_solve import warp2d
+			return warp2d.element_quad(el)
 		warp = el.warp
 		n = warp['n']
 		ng = self.qpn+2*max(self.ords)

@@ -164,6 +164,11 @@ class Patch:
 			if self.level == 0 and warp.SPREAD:
 				self.warp = warp.build_warp(self,dofloc)
 				self.warp_count = warp.apply_warp(self,self.warp)
+				if self.warp is None:
+					from general_solve import warp2d
+					subs = warp2d.Subs(dofloc,self.ords)
+					self.shift2d = warp2d.build_shift(self,dofloc,subs)
+					self.warp_count = warp2d.apply_shift(self,self.shift2d,subs)
 			for dof in self.dofs.values():
 				dof.update()
 			self._setup_interface()
