@@ -56,11 +56,11 @@ def corner_pin(lhs,rhs,ghost_inds,true_vec):
 class MultiComponentVariable:
 	def __init__(self,N,dim=2,doflocs=['node','node'],
 			  rtype='uniform',rname=None,vars=[None,None],
-			  ords=[1,1],qpn=3):
+			  ords=[1,1],qpn=3,zigzag=False):
 		self.u = SingleComponentVariable(
-			N,dim,doflocs[0],rtype,rname,vars[0],ords,qpn)
+			N,dim,doflocs[0],rtype,rname,vars[0],ords,qpn,zigzag=zigzag)
 		self.v = SingleComponentVariable(
-			N,dim,doflocs[1],rtype,rname,vars[1],ords[::-1],qpn)
+			N,dim,doflocs[1],rtype,rname,vars[1],ords[::-1],qpn,zigzag=zigzag)
 
 class SingleComponentVariable:
 	def __init__(self,N,dim=2,dofloc='node',
@@ -85,6 +85,7 @@ class SingleComponentVariable:
 		self.qpn = qpn
 		self.integrator = Integrator(qpn,dim,ords,dofloc)
 		self.ords = ords
+		self.dofloc = dofloc
 		self.curr_sol = None
 		self.curr_errs = [None,None]
 

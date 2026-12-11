@@ -1,5 +1,8 @@
 import numpy as np
-import krylov
+try:
+	import krylov # optional (only in a commented-out solver)
+except ImportError:
+	krylov = None
 import matplotlib.pyplot as plt
 from scipy import linalg as scla
 import scipy.sparse.linalg as sla
@@ -23,9 +26,9 @@ def gauss(f,a,b,c,d,n):
 class Pressure(SingleComponentVariable):
 	def __init__(self,N,dim=2,dofloc='cell',
 			  rtype='uniform',rname=None,var=None,
-			  ords=[0,0],qpn=None):
+			  ords=[0,0],qpn=None,zigzag=False):
 		if qpn is None: qpn = max(ords)+2
-		super().__init__(N,dim,dofloc,rtype,rname,var,ords,qpn)
+		super().__init__(N,dim,dofloc,rtype,rname,var,ords,qpn,zigzag=zigzag)
 
 		# self.mesh.view()
 
@@ -39,22 +42,19 @@ class Pressure(SingleComponentVariable):
 		# self.div_op._build_system()
 
 	def compute_errors(self,P):
-		p_L2 = self.error(P)
-		p_Linf = self.Linf_error(P)
-
-		self.L2_err = p_L2
-		self.Linf_err = p_Linf
-
-		return p_L2,p_Linf
+		err = self.error(P) # (L2, L1, Linf)
+		self.L2_err = err[0]
+		self.Linf_err = err[2]
+		return err[0],err[2]
 
 
 class Velocity(MultiComponentVariable):
 	def __init__(self, N, dim=2, doflocs=['xside','yside'], 
 			  rtype='uniform', rname=None, 
-			  vars=[None,None], ords=[1,0], qpn=None,mu=1):
+			  vars=[None,None], ords=[1,0], qpn=None,mu=1,zigzag=False):
 		if qpn is None: qpn = max(ords)+1
 		super().__init__(N, dim, doflocs, 
-				   rtype, rname, vars, ords, qpn)
+				   rtype, rname, vars, ords, qpn, zigzag=zigzag)
 		# self.u.mesh.view()
 		# self.v.mesh.view()
 
@@ -67,23 +67,18 @@ class Velocity(MultiComponentVariable):
 		self.lap_v_op = self.v.setup_laplace()
 
 	def compute_errors(self,U,V):
-		u_L2 = self.u.error(U,raw=True)
-		v_L2 = self.v.error(V,raw=True)
-		u_Linf = self.u.Linf_error(U,raw=True)
-		v_Linf = self.v.Linf_error(V,raw=True)
-
-		joined_uv_Linf = np.hstack([u_Linf,v_Linf])
-
-		self.L2_err = np.sqrt(u_L2+v_L2)
-		self.Linf_err = np.linalg.norm(joined_uv_Linf)
-
-		return [np.sqrt(u_L2),np.sqrt(v_L2)],[np.linalg.norm(u_Linf),np.linalg.norm(v_Linf)]
+		# variable.error returns (L2, L1, Linf)
+		u_err = self.u.error(U)
+		v_err = self.v.error(V)
+		self.L2_err = np.sqrt(u_err[0]**2+v_err[0]**2)
+		self.Linf_err = max(u_err[2],v_err[2])
+		return [u_err[0],v_err[0]],[u_err[2],v_err[2]]
 
 
 class StokesFlow:
 	def __init__(self,N,dim=2,rtype='uniform',
 				 rname=None,vars=[None,None,None],
-				 ords=None,ord=1,qpn=None,mu=1):
+				 ords=None,ord=1,qpn=None,mu=1,zigzag=True):
 		if ords is None:
 			ords = [ord,ord-1,ord-1]
 		self.zero = 0 in ords
@@ -92,10 +87,10 @@ class StokesFlow:
 		self.dim = dim
 		self.pressure = Pressure(N,dim,qpn=qpn,rtype=rtype,
 						   rname=rname,var=vars[-1],
-						   ords=[ords[-1],ords[-1]])
+						   ords=[ords[-1],ords[-1]],zigzag=zigzag)
 		self.velocity = Velocity(N,dim,qpn=qpn,rtype=rtype,
 						   rname=rname,vars=vars[:-1],
-						   ords=ords[:-1],mu=mu)
+						   ords=ords[:-1],mu=mu,zigzag=zigzag)
 		
 		self.components = [self.velocity.u,self.velocity.v,self.pressure]
 
@@ -138,56 +133,11 @@ class StokesFlow:
 						len(self.pressure.constraints.true_dofs)]
 
 
-		d_element_map = {}
-		p0 =  max(self.pressure.ords) == 0
-		
-		if p0:
-			for level in range(2):
-				pels = self.pressure.mesh.patches[level].elements
-				uels = self.velocity.u.mesh.patches[level].elements
-				vels = self.velocity.v.mesh.patches[level].elements
-				for peid,ueid,veid in zip(pels,uels,vels):
-					pe = pels[peid]
-					ue = uels[ueid]
-					ve = vels[veid]
-
-					new_el = PseudoElement()
-					new_el.set_const()
-					for q_id in range(4):
-						for dim,vel_el in enumerate([ue,ve]):
-							new_el.add_dof_ids(dim,q_id,vel_el.dof_ids)
-
-					d_element_map[pe] = new_el
-
-		else:
-			shift_vecs = np.eye(self.dim)
-			tol = 1e-6
-			for p_id,patch in enumerate(self.pressure.mesh.patches):
-				u_patch = self.velocity.u.mesh.patches[p_id]
-				v_patch = self.velocity.v.mesh.patches[p_id]
-				for e_pr in patch.elements.values():
-					old_loc = e_pr.loc+tol
-					new_el = PseudoElement()
-					for shift_dim,vel_patch in enumerate([u_patch,v_patch]):
-						shift_vec = shift_vecs[shift_dim]*patch.h/2
-						for ind,scale in enumerate([-1,1]):
-							new_loc = old_loc + scale*shift_vec
-							# if not (0<= new_loc[shift_dim]<=1):
-							try:
-								e_vel = vel_patch._get_element_from_loc(new_loc)
-								new_el.add_dof_ids(shift_dim,ind,e_vel.dof_ids)
-							except:
-								new_el.add_dof_ids(shift_dim,ind)
-					d_element_map[e_pr] = new_el
-		self.element_map = d_element_map
-
-		l_dphi_vals = [self.velocity.u.integrator.dphi_vals,
-					   self.velocity.v.integrator.dphi_vals]
-		self.pressure.compute_divergence(l_dphi_vals,
-								   self.velocity.u.integrator.prod,
-								   (usize,vsize),d_element_map)
-
-		self.divergence = self.pressure.div_op.spA
+		# divergence over the common refinement of the pressure and
+		# velocity subsections (see divergence.py)
+		from general_solve import divergence
+		self.divergence = divergence.assemble(self.pressure,
+							self.velocity.u,self.velocity.v)
 
 
 	def _split_vec(self,vec):
