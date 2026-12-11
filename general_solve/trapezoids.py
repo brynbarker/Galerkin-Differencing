@@ -153,7 +153,7 @@ class TrapSideElement(element.TrapBase):
 			A = 1
 			C = W**2+4/(3-nu)**2
 		elif self.map_type == 3:
-			W = (1-2*nu)/(3-nu)+(8*nu-4)/(3-rho)**2
+			W = (1-2*nu)/(3-rho)+(8*nu-4)/(3-rho)**2
 			A = 4/(3-rho)**2+W**2
 			C = 1
 		else:

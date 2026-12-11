@@ -186,3 +186,4 @@ cython_debug/
 scratch*
 *scratch*
 .vs
+docs

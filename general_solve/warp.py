@@ -247,7 +247,10 @@ def apply_warp(patch,w):
 		lookups = []
 		for (i,j) in inds:
 			l = strt+patch.lens[0]*i+j
-			if l not in patch.dofs: # past the padded grid: use the periodic image
+			c = strt % patch.lens[0]+j
+			if l not in patch.dofs or not 0 <= c < patch.lens[0]:
+				# past the padded grid (a column past the row end would wrap
+				# to the next row): use the periodic image
 				key = _pkey(d00.x+j*H,d00.y+i*H)
 				assert key in by_pos, 'warped square at {} needs dofs outside the patch'.format(e.loc)
 				l = by_pos[key]
