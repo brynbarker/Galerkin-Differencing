@@ -30,6 +30,9 @@ class Element:
 		else:
 			raise ValueError('dim must be 2 or 3')
 
+		self.K = self.x*self.h
+		self.L = self.y*self.h
+
 		self.bounds = []
 		for x in loc:
 			self.bounds.append(x)
@@ -45,6 +48,10 @@ class Element:
 		
 		x0,x1,y0,y1 = self.bounds
 		self.to_plot = [[x0,x1,x1,x0,x0],[y0,y0,y1,y1,y0]]
+
+		self.P = lambda nurho: nurho
+		self.JT_det = lambda *args: self.h**2
+		self.JK_scale = lambda *args: 1/self.h**2
 
 	def set_zigzag(self):
 		self.zigzag = True
@@ -92,6 +99,21 @@ class Element:
 
 	def transform(self,nu,rho):
 		return self.x+nu*self.h,self.y+rho*self.h
+
+	def T(self, nurho):
+		nu,rho = nurho
+		x = self.h*(self.K+nu)
+		y = self.h*(self.L+rho)
+		return (x,y)
+
+	def Tinv(self,xy):
+		x,y = xy
+		nu,rho = x/self.h-self.K, y/self.h-self.L
+		return (nu,rho)
+
+	def S(self,xy):
+		return self.Tinv(xy)
+
 
 	def set_support(self,quads):
 		self.quads = quads
@@ -158,7 +180,7 @@ ab = {0:[1,-2,0,1,2,0],
 	  1:[2,1,0,-2,1,0],
 	  3:[-2,-1,1,2,-1,1]}
 	  
-shift_coefs = {0: [1,2,0],
+shift_coefs = {0: [1,-2,0],
 			   2: [-1,-2,1],
 			   1: [-2,1,0],
 			   3: [-2,-1,1]}
@@ -351,11 +373,12 @@ class TrapElement(NonCartElement):
 				self.map_type = 0
 				# self.check_loc = lambda x: (xa<=x[0]<=xb) and (x[0]-xa<=2*(x[1]-ya)<=xa-x[0]+4*self.h)
 				# self.x0, self.y0 = self.x, self.y
+				self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb+t],[yc-t,yd-t]]
 			else:
 				self.map_type = 2
 				# self.check_loc = lambda x: (xa<=x[0]<=xb) and (xa-x[0]<=2*(x[1]-ya)<=x[0]-xa+2*self.h)
 				# self.x0, self.y0 = self.x-self.h/2, self.y-self.h/4
-			self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb+t],[yc-t,yd-t]]
+				self.fill = lambda t: [[xa+t,xb-t],[ya+t,yb+t],[yc-t,yd-t]]
 			# self.mid = [(xa+xb)/2,(ya+yc)/2]
 
 		else:
@@ -522,14 +545,19 @@ class TriElement(NonCartElement):
 		return x,y
 
 	def ginv_transform(self, x, y):
-		xb,yb,cb = ab[self.map_type][-3:]
-		xs,ys,cs = shift_coefs[self.map_type]
-		shft = xs*(x/self.h-self.K)+ys*(y/self.h-self.L)+cs
+		# xb,yb,cb = ab[self.map_type][-3:]
+		# xs,ys,cs = shift_coefs[self.map_type]
+		X,Y = x/self.h-self.K,y/self.h-self.L
 		stars = list(super().ginv_transform(x, y))
+		dn = [1,1] if self.map_type < 2 else [2,-1]
+		if self.map_type %2:
+			other = 2*X/(dn[0]+dn[1]*Y)
+		else:
+			other = 2*Y/(dn[0]+dn[1]*X)
 		# shift = beta/(2+beta)
-		shift = shft/(2+shft)
+		# shift = shft/(2+shft)
 
-		stars[1-self.map_type%2] -= shift
+		stars[1-self.map_type%2] = other
 		xi_star,eta_star = stars
 		return xi_star, eta_star
 
@@ -537,9 +565,9 @@ class TriElement(NonCartElement):
 		tmp = (alpha+beta)/2
 		main = tmp if self.map_type<2 else 1-tmp
 		if self.map_type in [1,2]:
-			other = alpha/(2+alpha+beta)-beta/(2+beta)
+			other = (alpha-beta)/(2+alpha+beta)#-beta/(2+beta)
 		else:
-			other = beta/(2+alpha+beta)-alpha/(2+alpha)
+			other = (beta-alpha)/(2+alpha+beta)#-alpha/(2+alpha)
 
 		xi_ind,eta_ind = self.map_type%2,self.map_type%2==0
 		vars = [main,other]

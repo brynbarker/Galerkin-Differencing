@@ -376,18 +376,18 @@ def	dphi_2d_ref(ords,x_ref,y_ref,h,ind):
 
 def	_get_phi_refs(ords,dim):
 	if dim == 2:
-		my_phi = lambda	x_ref,y_ref,h,ind: phi_2d_ref(ords,x_ref,y_ref,h,ind)
-		my_dphi	= lambda x_ref,y_ref,h,ind:	dphi_2d_ref(ords,x_ref,y_ref,h,ind)
+		my_phi = lambda	x_ref,y_ref,ind: phi_2d_ref(ords,x_ref,y_ref,1,ind)
+		my_dphi	= lambda x_ref,y_ref,ind:	dphi_2d_ref(ords,x_ref,y_ref,1,ind)
 		return my_phi, my_dphi
 	if dim == 3:
-		my_phi = lambda	x_ref,y_ref,z_ref,h,ind: phi_3d_ref(ords,x_ref,y_ref,z_ref,h,ind)
-		my_dphi	= lambda x_ref,y_ref,z_ref,h,ind: dphi_3d_ref(ords,x_ref,y_ref,z_ref,h,ind)
+		my_phi = lambda	x_ref,y_ref,z_ref,ind: phi_3d_ref(ords,x_ref,y_ref,z_ref,ind)
+		my_dphi	= lambda x_ref,y_ref,z_ref,ind: dphi_3d_ref(ords,x_ref,y_ref,z_ref,ind)
 		return my_phi, my_dphi
 
-def	get_phi_2d_ref_xys(ords,h,ind):
+def	get_phi_2d_ref_xys(ords,ind):
 	i,j	= ind
 	xL,	yL = int(ords[0]/2), int(ords[1]/2)
-	xshft,yshft	= h*(xL-j),h*(yL-i)
+	xshft,yshft	= xL-j,yL-i
 	return xshft,yshft
 
 ### 3d everything

@@ -1,3 +1,4 @@
+import numpy as np
 def get_quad_pts(qpn):
 	wts, alphas, betas = [],[],[]
 	if qpn == 1:
@@ -95,7 +96,7 @@ def get_quad_pts(qpn):
 		betas.append(beta)
 
 	wts,alphas,betas = grow(wts,alphas,betas)
-	return wts, [alphas, betas]
+	return np.array(wts), [alphas, betas]
 
 def grow(wts,alphas,betas):
 	new_w,new_a,new_b = [],[],[]

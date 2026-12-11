@@ -1,4 +1,5 @@
 from general_solve import shape_functions as sf
+import numpy as np
 
 
 class DoF:
@@ -70,7 +71,7 @@ class DoF:
 			xi,eta = el.phi_input_local(xy[0],xy[1])
 		return self.phi([xi+i,eta+j],glob=False,force=True)
 
-	def updated_dphi(self,xy,el,glob):
+	def updated_dphi(self,xy,el,glob,check=None):
 		if el is None:
 			for e_global_id in self.elements:
 				if self.elements[e_global_id].check_loc(xy):
@@ -78,7 +79,7 @@ class DoF:
 					break
 
 		if el is None:
-			return 0
+			return np.zeros_like(xy)
 
 		if el.regular:
 			return self.dphi(xy,glob=glob,force=True)
@@ -88,7 +89,7 @@ class DoF:
 			xi,eta = el.phi_input_global(xy[0],xy[1])
 		else:
 			xi,eta = el.phi_input_local(xy[0],xy[1])
-		return self.phi([xi+i,eta+j],glob=False,force=True)
+		return self.dphi([xi+i,eta+j],glob=False,force=True)
 
 	def add_element(self,e,shfts=None):
 		if e.global_ID not in self.elements:

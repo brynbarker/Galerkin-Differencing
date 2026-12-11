@@ -287,10 +287,10 @@ def vis_elements(var,rtype=None):
 
 def fill_to_int_bounds(xs,y0,y1):
     if len(xs) == 2:
-        sgn = 1 if y0[0]<y0[1] else -1
+        sgn = 1 #if y0[0]<y0[1] else -1
         a,b = xs[0],xs[1]
-        c = lambda v: sgn*(y0[1]-y0[0])/(b-a)*(v-y0[0])+xs[0]
-        d = lambda v: sgn*(y1[0]-y1[0])/(a-b)*(v-y0[-1])+xs[-1]
+        c = lambda v: sgn*(y0[1]-y0[0])/(b-a)*(v-xs[0])+y0[0]
+        d = lambda v: sgn*(y1[0]-y1[1])/(a-b)*(v-xs[-1])+y1[-1]
         flip = False
     else:
         sgn = 1 if y0[0]==y0[1] else -1
@@ -298,6 +298,23 @@ def fill_to_int_bounds(xs,y0,y1):
         c = lambda v: sgn*(xs[1]-xs[0])/(b-a)*(v-y0[0])+xs[0]
         d = lambda v: sgn*(xs[-1]-xs[-2])/(a-b)*(v-y0[-1])+xs[-1]
         flip = True
+
+    newx = [a,b]
+    newy0 = [c(a),c(b)]
+    newy1 = [d(a),d(b)]
+    if flip:
+         plt.plot(newy0,newx,'o')
+         plt.plot(newy0,newx,label='low')
+         plt.plot(newy1,newx,'o')
+         plt.plot(newy1,newx,label='high')
+    else:
+         plt.plot(newx,newy0,'o')
+         plt.plot(newx,newy0,label='low')
+         plt.plot(newx,newy1,'o')
+         plt.plot(newx,newy1,label='high')
+    plt.title(flip)
+    plt.legend()
+    plt.show()
     return a,b,c,d,flip
 
 
@@ -323,7 +340,7 @@ def check_quadrature(var):
                         issues[e_id][j] = (my_integral,sp_integral)
 
                 else:
-                    # my_phi = lambda x,y:x**3
+                    my_phi = lambda x,y:1#x**3
                     vals = var.interface_map.evaluate_func_on_element(e,my_phi,ret_array=False)
                     jdet = var.interface_map.evaluate_func_on_element(e,e.Jt_det,ret_array=False,ref=True)
                     prod = 0
@@ -331,6 +348,10 @@ def check_quadrature(var):
                         prod += vals[key]*jdet[key]
                     my_integral = var.interface_map._compute_product_integral(e.tri,prod)
                     xs,y0,y1 = e.fill(0)
+                    plt.plot(e.to_plot[0],e.to_plot[1],'k')
+                    # for _ in range(4-e.tri):
+                    #     plt.plot(e.to_plot[0][_],e.to_plot[1][_],'o',label=_)
+                    # plt.show()
                     a,b,c,d,flip = fill_to_int_bounds(xs,y0,y1)
                     if flip:
                         func=lambda x,y:dof.phi([x,y],el=e)
@@ -339,7 +360,7 @@ def check_quadrature(var):
                     sp_integral, err_est = dblquad(func,a,b,c,d)
                     true_sol = e.h**2/8 if e.tri else 3*e.h**2/8
                     if (abs(my_integral-sp_integral)) > 1e-14:
-                        print(e.tri,flip,abs(my_integral-sp_integral),my_integral,sp_integral,true_sol,sep='\t')
+                        print(e.tri,flip,e.map_type,abs(my_integral-sp_integral),my_integral,sp_integral,true_sol,sep='\t')
                     # else:
                     #      print(e.tri,'err = {}'.format(abs(my_integral-sp_integral)))
 
