@@ -162,8 +162,12 @@ class Patch:
 			self._setup_elements(e_info,eshft,dofloc)
 			self.warp = None
 			if self.level == 0 and warp.SPREAD:
-				self.warp = warp.build_warp(self,dofloc)
-				self.warp_count = warp.apply_warp(self,self.warp)
+				# cell-grid data (pressure, and centred side data) always uses
+				# the separable map of warp2d: one smooth map shared by every
+				# variable on the cell grid, which div V in Q needs
+				if dofloc != 'cell':
+					self.warp = warp.build_warp(self,dofloc)
+					self.warp_count = warp.apply_warp(self,self.warp)
 				if self.warp is None:
 					from general_solve import warp2d
 					subs = warp2d.Subs(dofloc,self.ords)

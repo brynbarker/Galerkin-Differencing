@@ -389,7 +389,39 @@ class ConstraintOperator:
 				self.Cc += local_dofs
 				self.Cd += list(sgn*local_vals)
 
+	def _drop_unused(self):
+		'''dofs no element uses (directly or through a periodic image), e.g.
+		coarse dofs under the fine patch once the warped coarse elements keep
+		only the dofs nonzero on them, are fixed to 0: as unknowns they would
+		have no equation (a pressure null mode for Stokes)'''
+		used = set()
+		for p_id,p in enumerate(self.patches):
+			for e in p.elements.values():
+				for d in e.dof_list:
+					used.add(self._global_dof_id(d.ID,p_id))
+		canon = lambda g: self.d_periodic.get(g,g)
+		used |= {canon(g) for g in used}
+		# columns referenced by real constraints (ghost rows); a reference
+		# from an unused periodic image of the dof itself does not count
+		refs = {}
+		for r,c in zip(self.Cr,self.Cc):
+			refs.setdefault(c,set()).add(r)
+		self.unused = []
+		for g in np.where(self.Id==0)[0]:
+			if g in used:
+				continue
+			rows = refs.get(g,set())
+			if all(self.d_periodic.get(r) == g and r not in used for r in rows):
+				self.Id[g] = 1
+				self.unused.append(int(g))
+		drop = set(self.unused)
+		keep = [k for k,c in enumerate(self.Cc) if c not in drop]
+		self.Cr = [self.Cr[k] for k in keep]
+		self.Cc = [self.Cc[k] for k in keep]
+		self.Cd = [self.Cd[k] for k in keep]
+
 	def _construct_matrix(self):
+		self._drop_unused()
 		self.true_dofs = list(np.where(self.Id==0)[0])
 		for true_ind in self.true_dofs:
 			self.Cr.append(true_ind)

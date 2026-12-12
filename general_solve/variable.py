@@ -62,6 +62,30 @@ class MultiComponentVariable:
 		self.v = SingleComponentVariable(
 			N,dim,doflocs[1],rtype,rname,vars[1],ords[::-1],qpn,zigzag=zigzag)
 
+def geometric_dofloc(dofloc,ords):
+	'''dof grid the shape functions are built on.
+
+	With globals.CENTERED, the even-degree spline of a dof is centred on it:
+	knots at the midpoints between dofs. For xside data with ords [even,odd]
+	(yside: [odd,even]) every knot is then a cell centre, the same knot grid
+	as cell data, so the component is built on the cell geometry: the
+	reference spline (support [-1,2] for p=2) attached to the anchor half a
+	cell before the face is exactly the spline centred on the face. The dof's
+	true position is its anchor + dof_offset(dofloc,ords,h).'''
+	if not getattr(globals,'CENTERED',False):
+		return dofloc
+	if dofloc == 'xside' and ords[0]%2 == 0 and ords[1]%2 == 1:
+		return 'cell'
+	if dofloc == 'yside' and ords[1]%2 == 0 and ords[0]%2 == 1:
+		return 'cell'
+	return dofloc
+
+def dof_offset(dofloc,ords,h):
+	'''true dof position - anchor position (see geometric_dofloc)'''
+	if geometric_dofloc(dofloc,ords) == dofloc:
+		return np.zeros(2)
+	return np.array([h/2,0.]) if dofloc == 'xside' else np.array([0.,h/2])
+
 class SingleComponentVariable:
 	def __init__(self,N,dim=2,dofloc='node',
 			  rtype='uniform',rname=None,var=None,
@@ -83,13 +107,14 @@ class SingleComponentVariable:
 		self.dim = dim
 		self.varfunc = var
 		self.qpn = qpn
-		self.integrator = Integrator(qpn,dim,ords,dofloc)
+		self.geom = geometric_dofloc(dofloc,ords)
+		self.integrator = Integrator(qpn,dim,ords,self.geom)
 		self.ords = ords
 		self.dofloc = dofloc
 		self.curr_sol = None
 		self.curr_errs = [None,None]
 
-		self.mesh = Mesh(N,dim,ords,dofloc,rtype,rname,ghost_off=ghost_off,
+		self.mesh = Mesh(N,dim,ords,self.geom,rtype,rname,ghost_off=ghost_off,
 				   			zigzag=zigzag)
 		self.mesh.set_quadrature(self.integrator)
 		self.h = self.mesh.h

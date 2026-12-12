@@ -32,6 +32,10 @@ from general_solve.integration import get_map_class, get_el_key
 
 ENABLE = True
 RAMP = 0.15 # physical width of the ramp of a, b from 1 to 0
+# degree of the splines a, b of the cell-grid map. A fixed degree (not the
+# variable's own) gives the pressure and both velocity components the very same
+# map; 2 makes it C^1, which quadratic shape functions need. None: own order
+MAP_DEGREE = 2
 
 def _support(p):
 	lo = -((p+1)//2)
@@ -97,8 +101,67 @@ class Shift2D:
 		self.f = [self._factor(ax) for ax in (0,1)]
 		self.Bx,self.By = Basis1D(ords[0]),Basis1D(ords[1])
 
+	def _cell_factor(self,ax,p):
+		'''cell-grid map factor: the shift (in units of s_n = 1/4) puts each
+		fine edge of the box on a coarse knot, so it is +1 or -1 per edge:
+		wrap(edge/H - knot phase) = +-1/4. Coarse splines meeting an edge get
+		that edge's value, those between the edges (under the fine patch, no
+		coarse elements there) are interpolated, those outside ramp to 0'''
+		H,per = self.H,self.per
+		lo_,hi_ = _support(p)
+		b0,b1 = self.box[ax]
+		coefs = np.zeros(per)
+		if b1-b0 >= 1-1e-12: # no interface normal to ax: translate
+			coefs[:] = 1.
+			return Spline1D(p,self.k0[ax],per,coefs)
+		def edge_val(e):
+			w = (e/H-self.k0[ax]+.5) % 1-.5
+			assert abs(abs(w)-.25) < 1e-9, 'fine edge {} is not a quarter cell off a coarse knot'.format(e)
+			return w/self.s_n
+		v0,v1 = edge_val(b0),edge_val(b1)
+		for k in range(per):
+			s0,s1 = H*(k+self.k0[ax]+lo_),H*(k+self.k0[ax]+hi_)
+			best = None
+			for sh in (-1,0,1):
+				a0,a1 = s0+sh,s1+sh
+				m0,m1 = a0 < b0+1e-12 and a1 > b0-1e-12,a0 < b1+1e-12 and a1 > b1-1e-12
+				if m0 and m1: # narrow box: interpolated, fixed below
+					t = ((a0+a1)/2-b0)/(b1-b0)
+					best = (0.,(1-t)*v0+t*v1)
+					break
+				if m0 or m1:
+					best = (0.,v0 if m0 else v1)
+					break
+				if a0 >= b0 and a1 <= b1: # under the fine patch
+					t = ((a0+a1)/2-b0)/(b1-b0)
+					best = (0.,(1-t)*v0+t*v1)
+					break
+				gap,val = (b0-a1,v0) if a1 < b0 else (a0-b1,v1)
+				if best is None or gap < best[0]:
+					best = (gap,val)
+			gap,val = best
+			if gap <= 1e-12:
+				coefs[k] = val
+			elif RAMP > 0:
+				coefs[k] = val*_smoothstep(1-gap/RAMP)
+		# what the map must do exactly: send the coarse knot u_e with
+		# H (u_e + s_n a(u_e)) = e to each edge e, i.e. a(u_e) = v_e
+		f = Spline1D(p,self.k0[ax],per,coefs)
+		ue = [b0/H-self.s_n*v0,b1/H-self.s_n*v1]
+		A = np.zeros((2,per))
+		for r,u in enumerate(ue):
+			for k in range(per):
+				A[r,k] = f.B(_wrapu(u-k-self.k0[ax],per))[0]
+		res = np.array([v0,v1])-A@coefs
+		coefs = coefs+A.T@np.linalg.solve(A@A.T,res)
+		return Spline1D(p,self.k0[ax],per,coefs)
+
 	def _factor(self,ax):
 		p,H,per = self.ords[ax],self.H,self.per
+		if self.s_n != 0: # cell-grid map
+			if MAP_DEGREE is not None:
+				p = MAP_DEGREE
+			return self._cell_factor(ax,p)
 		lo,hi = _support(p)
 		b0,b1 = self.box[ax]
 		coefs = np.zeros(per)
@@ -251,7 +314,11 @@ def build_shift(patch,dofloc,subs):
 		box = [None,None]
 		for ax in (0,1):
 			grp = [e for e in strips if _normal_axis(e) == ax]
-			assert grp, 'cell square refinement without strips normal to axis {}'.format(ax)
+			if not grp:
+				# stripe: no interface normal to ax, but the knots along the
+				# interface still need the 1/4 shift everywhere (b = 1)
+				box[ax] = (0.,1.)
+				continue
 			n_,s_,off,box_n,box_t = _strip_shift_at_fine_edge(patch,mc,grp,subs,exact=False)
 			box[ax] = box_n
 		H = patch.h
@@ -472,6 +539,10 @@ def apply_shift(patch,sh,I):
 		for l,d in zip(lookups,e.dof_list):
 			if l not in old:
 				d.add_element(e)
+		# the dofs e no longer uses forget it (else they stay active unknowns
+		# with no support, e.g. coarse dofs under the fine patch)
+		for l in old-set(lookups):
+			patch.dofs[l].elements.pop(e.global_ID,None)
 		e.warp2 = {'shift':sh,'pos':pos}
 		e._warp2_quad = (XY,Wt,U)
 		count += 1

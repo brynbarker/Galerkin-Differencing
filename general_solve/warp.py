@@ -34,6 +34,11 @@ from general_solve.integration import get_map_class, get_el_key, test_inds
 TOL = 1e-12
 SPREAD = True # False: warp only inside the strip (old behaviour)
 MODE = 'smooth' # 'local' or 'smooth', see above
+# degree of the spline D and S are fitted in. One common degree gives every
+# variable (velocity components and pressure) the same coarse map, which
+# div V in Q needs; it must be >= the largest normal order so the map is
+# smooth enough for it (C^1 for quadratics). None: each variable's own order
+FIT_DEGREE = None
 
 def _support(p):
 	'''support [lo,hi] of the degree-p reference B-spline (in its argument)'''
@@ -166,7 +171,8 @@ def build_warp(patch,dofloc,nsamp=8):
 	# normal: input = (x - H*shift)/H = c/H, so c = x - H*shift and D(c) = shift
 	c = pts[:,n]-H*shifts[:,n]
 	cols = sorted({round(getattr(d,'xy'[n]) % 1,10) for d in patch.dofs.values()})
-	w = Warp(n,ords[n],H,cols,off[n])
+	pw = ords[n] if FIT_DEGREE is None else max(FIT_DEGREE,ords[n])
+	w = Warp(n,pw,H,cols,off[n])
 	A = w.rows(c)
 	E = _smooth_energy(w) if MODE == 'smooth' else None
 	w.dcoefs = _fit(w,A,shifts[:,n],E)
@@ -198,7 +204,8 @@ def apply_warp(patch,w):
 		return 0
 	ords,H,n = patch.ords,patch.h,w.n
 	p,q = ords[n],ords[1-n] # normal, tangential orders
-	t = np.linspace(0,1,2*p+5)
+	pw = max(p,w.p) # D, S are polynomials of degree w.p on knot spans
+	t = np.linspace(0,1,2*pw+5)
 	by_pos = {}
 	for l,d in patch.dofs.items():
 		k = _pkey(d.x,d.y)
@@ -224,7 +231,7 @@ def apply_warp(patch,w):
 		for m in range(int(np.floor(u0+1e-12)),int(np.ceil(u1-1e-12))):
 			uu = m+t
 			sv,dv = sfun(uu),dfun(uu)
-			sp,dp = np.poly1d(np.polyfit(uu,sv,p)),np.poly1d(np.polyfit(uu,dv,p))
+			sp,dp = np.poly1d(np.polyfit(uu,sv,pw)),np.poly1d(np.polyfit(uu,dv,pw))
 			err = max(np.abs(sp(uu)-sv).max(),np.abs(dp(uu)-dv).max())
 			assert err < 1e-9, 'warp is not polynomial on a knot span ({:.1e})'.format(err)
 			spans[m] = (sp,sp.deriv(),dp,dp.deriv())
@@ -262,6 +269,10 @@ def apply_warp(patch,w):
 		for l,d in zip(lookups,e.dof_list):
 			if l not in old:
 				d.add_element(e)
+		# the dofs e no longer uses forget it (else they stay active unknowns
+		# with no support, e.g. coarse dofs under the fine patch)
+		for l in old-set(lookups):
+			patch.dofs[l].elements.pop(e.global_ID,None)
 		e.warp = {'n':n,'spans':spans,'inds':inds,'u':(u0,u1)}
 		count += 1
 	return count

@@ -276,7 +276,7 @@ def region_quadrature(R,maps,n,ng,nsamp=9):
 
 def _subsection_polys(var):
 	'''(level, element, polygon) for every active subsection of var'''
-	subs = warp2d.Subs(var.dofloc,var.ords)
+	subs = warp2d.Subs(var.geom,var.ords)
 	out = []
 	for lvl,p in enumerate(var.mesh.patches):
 		for e in p.elements.values():
@@ -298,13 +298,13 @@ def assemble(pressure,u,v,ng=None,check=True):
 	(global ids: dof.ID + level*len(patch 0 dofs), as in the constraints)'''
 	if ng is None:
 		ng = max(max(pressure.ords),max(u.ords),max(v.ords))+2
-	pmaps = [KnotMap(p,pressure.dofloc) for p in pressure.mesh.patches]
+	pmaps = [KnotMap(p,pressure.geom) for p in pressure.mesh.patches]
 	psubs = _subsection_polys(pressure)
 	pshift = len(pressure.mesh.patches[0].dofs)
 	np_tot = sum(len(p.dofs) for p in pressure.mesh.patches)
 	blocks,total_area = [],[]
 	for comp,var in enumerate((u,v)):
-		vmaps = [KnotMap(p,var.dofloc) for p in var.mesh.patches]
+		vmaps = [KnotMap(p,var.geom) for p in var.mesh.patches]
 		vsubs = _subsection_polys(var)
 		vshift = len(var.mesh.patches[0].dofs)
 		nv_tot = sum(len(p.dofs) for p in var.mesh.patches)
@@ -358,12 +358,12 @@ def assemble(pressure,u,v,ng=None,check=True):
 def check_maps(var,npts=20,seed=0):
 	'''max difference between KnotMap values and Integrator.element_phi_at'''
 	rng = np.random.default_rng(seed)
-	subs = warp2d.Subs(var.dofloc,var.ords)
+	subs = warp2d.Subs(var.geom,var.ords)
 	worst = 0.
 	for lvl,p in enumerate(var.mesh.patches):
 		if not p.dofs:
 			continue
-		M = KnotMap(p,var.dofloc)
+		M = KnotMap(p,var.geom)
 		for e in p.elements.values():
 			for P in warp2d._polys(e,subs):
 				for _ in range(max(1,npts//10)):
