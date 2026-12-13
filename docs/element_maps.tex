@@ -1,0 +1,111 @@
+\documentclass[10pt]{article}
+\usepackage[margin=.8in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tikz,enumitem}
+\allowdisplaybreaks
+
+\title{Element maps for zigzag interfaces:\\ trapezoids, triangles and quadrature pieces}
+\author{Typeset from the handwritten notes and checked against \texttt{general\_solve}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{The mappings}
+
+Each element uses three coordinate systems:
+\begin{itemize}[nosep]
+  \item physical coordinates $(x,y)$;
+  \item reference coordinates $(\nu,\rho)\in[0,1]^2$ on trapezoids and squares, or
+  barycentric coordinates $(\alpha,\beta)$ on triangles;
+  \item shape-function input coordinates $(\xi,\eta)$.
+\end{itemize}
+They are connected by
+\[
+T(\nu,\rho)\to(x,y),\qquad S(x,y)\to(\xi,\eta),\qquad P = S\circ T:\ (\nu,\rho)\to(\xi,\eta).
+\]
+The element $E_{kl}$ has lower-left corner $(kh,lh)$. Write
+$X=x/h-k$ and $Y=y/h-l$. The tables give the input relative to the element,
+$(\xi^*,\eta^*)$. For the shape function of the dof at index $(r,s)$, the input
+is $\xi=\xi^*+i$, $\eta=\eta^*+j$, with $i=k-r$ and $j=l-s$. The shape
+functions are $\phi_{rs}(x,y)=\phi(S(x,y))=\phi(S(T(\nu,\rho)))$.
+
+\paragraph{Bilinear trapezoid maps.}
+The four vertices determine $T$:
+\[
+x = a+b\nu+c\rho+d\nu\rho,\qquad
+\begin{bmatrix}1&0&0&0\\1&1&0&0\\1&0&1&0\\1&1&1&1\end{bmatrix}
+\begin{bmatrix}a\\b\\c\\d\end{bmatrix}=\begin{bmatrix}x_0\\x_1\\x_2\\x_3\end{bmatrix},
+\qquad a=x_0,\ b=x_1-x_0,\ c=x_2-x_0,\ d=x_3-x_2-x_1+x_0 .
+\]
+
+\paragraph{Gradients and the stiffness integrand.}
+Write
+\[
+J_T=\begin{bmatrix}x_\nu&x_\rho\\y_\nu&y_\rho\end{bmatrix}
+\qquad\text{and}\qquad
+J_P=\begin{bmatrix}\xi_\nu&\xi_\rho\\\eta_\nu&\eta_\rho\end{bmatrix}.
+\]
+The chain rule gives
+\[
+\begin{bmatrix}\phi_\nu\\\phi_\rho\end{bmatrix}=J_T^{T}\nabla\phi
+\qquad\text{and}\qquad
+\begin{bmatrix}\phi_\nu\\\phi_\rho\end{bmatrix}=J_P^{T}\nabla^*\phi,
+\qquad\text{where } \nabla^*\phi=(\phi_\xi,\phi_\eta).
+\]
+Hence
+\[
+\nabla\phi=(J_T^{T})^{-1}J_P^{T}\,\nabla^*\phi=:J_D\nabla^*\phi ,
+\qquad
+J_D^TJ_D=\begin{bmatrix}A&B^*\\B^*&C\end{bmatrix},\quad B=2B^* .
+\]
+The integrals needed are then
+\begin{align*}
+\int F\phi\,dx\,dy &= \int F(T(\nu,\rho))\,\phi(P(\nu,\rho))\,|J_T|\,d\nu\,d\rho,\\
+\int\nabla\phi\cdot\nabla\psi\,dx\,dy &= \int\Big[A\,\phi_\xi\psi_\xi+B^*(\phi_\xi\psi_\eta+\phi_\eta\psi_\xi)+C\,\phi_\eta\psi_\eta\Big]|J_T|\,d\nu\,d\rho .
+\end{align*}
+Integration therefore needs $T$, $A$, $B$, $C$ and $|J_T|$; evaluation at a
+point needs $S$. In the code, \texttt{JK} returns $(A,B,C)$ together with the
+scale factor $1/h^2$ (side) or $4/h^2$ (cell).
+
+\paragraph{How the tables were made.}
+$T$, $T^{-1}$, $S$ and $P$ are copied from the element classes
+(\texttt{trapezoids.py}, \texttt{triangles.py}) and from
+\texttt{integration\_mappings.py}, which implement the handwritten maps. The
+following are derived symbolically by \texttt{docs/gen\_element\_maps.py}:
+\begin{itemize}[nosep]
+  \item $J_T$, $|J_T|$, $J_P$, $J_D$ and $A$, $B$, $C$;
+  \item $S^{-1}$ on trapezoids and $S=P\circ T^{-1}$ on triangles.
+\end{itemize}
+The script also checks that:
+\begin{itemize}[nosep]
+  \item $P=S\circ T$ for every trapezoid;
+  \item the derived $A$, $B$, $C$ equal the code's \texttt{JK} for every element
+  type and map type;
+  \item the derived $W$ (the trapezoids' $B^*$) equals the handwritten $W$.
+\end{itemize}
+Each section also gives the \emph{shear} input map that the code now uses by
+default (see \texttt{docs/interface\_warp.tex}).
+
+\input{element_maps_generated.tex}
+
+\section{Differences from the handwritten notes}
+\begin{itemize}
+  \item \textbf{Side trapezoid, map type 3, $W$.} The notes give
+  $W=\frac{1-2\nu}{3-\rho}+\frac{8\nu-4}{(3-\rho)^2}$, and the derivation agrees.
+  The code had $\frac{1-2\nu}{3-\nu}$ in \texttt{TrapSideElement.JK} and
+  \texttt{SideMaps.JK\_trap\_thesis}. This is now fixed; it only affects the
+  thesis (non-shear) maps, which are not the default.
+  \item \textbf{$|J_T|$ for side trapezoids.} The summary table writes
+  $|J_T|=\tfrac12(2-\nu)$ and so on, without the factor $h^2/2$. From
+  $J_T=\tfrac h2\begin{bmatrix}1&0\\\tfrac12-\rho&2-\nu\end{bmatrix}$ the
+  determinant is $\tfrac{h^2}{4}(2-\nu)$, which is the value the code uses.
+  \item \textbf{Triangle tables.} The row labelled $B$ lists $B^*$ (with
+  $B=2B^*$). In the side-triangle column for map type 3, the entries for $A$
+  and $B^*$ appear swapped. They should be
+  $A=5(W_\alpha^2+W_\beta^2)+6W_\alpha W_\beta$ and $B^*=W_\beta-W_\alpha$,
+  matching map type 1.
+  \item \textbf{Cell-centred trapezoid table.} In the vertices of map type 1,
+  ``$h$'' stands for $l$.
+\end{itemize}
+
+\end{document}

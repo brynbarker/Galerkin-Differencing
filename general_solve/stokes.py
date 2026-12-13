@@ -347,7 +347,7 @@ class StokesFlow:
 		
 		dense_div, dense_lap = constrained_div.todense(), constrained_lap.todense()
 		
-		return dense_div,dense_lap
+		# return dense_div,dense_lap
 		schur = dense_div @ scla.inv(dense_lap) @ dense_div.T
 		ns_schur = scla.null_space(schur)
 		n,m = ns_schur.shape

@@ -1,0 +1,223 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,enumitem,array}
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb{R}}
+
+\title{The pressure Schur complement and stability of the\\
+constrained Galerkin-difference Stokes system}
+\author{Implementation notes, \texttt{general\_solve} (branch \texttt{bspline})}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{The discrete system}
+
+After the interface and periodic constraints, every unknown is a true dof:
+$\mathbf u\in\R^{n_u}$ (both velocity components) and $\mathbf p\in\R^{n_p}$.
+With the constraint matrices $C_u$, $C_p$ (\texttt{spC}), the constrained blocks
+are
+\[
+A = C_u^T A_{\text{full}}\,C_u,\qquad B = C_p^T D\,C_u,\qquad
+M = C_p^T M_{\text{full}}\,C_p,
+\]
+where
+\begin{itemize}[nosep]
+  \item $A_{\text{full}}$ is the vector Laplacian, $(\nabla\mathbf u,\nabla\mathbf v)$;
+  \item $D=[D_x\ D_y]$ is the divergence, $(q,\nabla\!\cdot\mathbf v)$
+  (\texttt{divergence.py});
+  \item $M_{\text{full}}$ is the pressure mass matrix, $(p,q)$.
+\end{itemize}
+The system solved by \texttt{StokesFlow} is
+\[
+\begin{pmatrix} A & B^T\\ B & 0\end{pmatrix}
+\begin{pmatrix}\mathbf u\\ \mathbf p\end{pmatrix}
+=\begin{pmatrix}\mathbf f\\ 0\end{pmatrix}.
+\]
+On the periodic square, $A$ is singular: the constant velocities are its kernel.
+Since $\int\nabla\!\cdot\mathbf c=0$, also $B\mathbf c=0$, so $B^T\mathbf p$ is
+orthogonal to $\ker A$. The pseudo-inverse $A^+$ therefore acts on $B^T\mathbf p$
+exactly as an inverse on the complement of the constants.
+
+\section{The Schur complement}
+
+Eliminating $\mathbf u=A^+(\mathbf f-B^T\mathbf p)$ gives the pressure equation
+\[
+S\,\mathbf p = B A^+\mathbf f,\qquad S = B A^+ B^T .
+\]
+$S$ is symmetric positive semidefinite, and
+\[
+\ker S=\ker B^T=\{\mathbf q:\ (q_h,\nabla\!\cdot\mathbf v_h)=0\ \ \forall\,\mathbf v_h\in V_h\}.
+\]
+A pressure in this kernel is invisible to every discrete velocity. It does not
+enter the momentum equation and is not constrained by the continuity equation.
+
+\begin{itemize}
+  \item \textbf{The constant.} For periodic problems the constant must lie in
+  $\ker S$: $(1,\nabla\!\cdot\mathbf v_h)=0$ for every continuous periodic
+  $\mathbf v_h$. It is the one physical null mode; the solver removes it by
+  fixing the mean.
+  \item \textbf{Any other exact null mode is spurious.} The pressure is then not
+  unique: $p_h$ plus any multiple of the mode also solves the system. The
+  discrete solution is only defined up to that mode, and a Krylov solver may
+  stall or return arbitrary multiples of it.
+\end{itemize}
+Conversely, if the constant is \emph{not} in $\ker S$, the velocity space is not
+conforming. $(1,\nabla\!\cdot\mathbf v_h)$ is then the net flux through the
+jumps of $\mathbf v_h$.
+
+\section{From null modes to stability: the inf--sup constant}
+
+Exact null modes concern solvability. Stability concerns \emph{near}-null modes
+and how they behave as $h\to0$. The relevant quantity is the discrete
+inf--sup (LBB) constant
+\[
+\beta_h=\inf_{q_h\perp 1}\ \sup_{\mathbf v_h}
+\frac{(q_h,\nabla\!\cdot\mathbf v_h)}{|\mathbf v_h|_1\,\|q_h\|_0}.
+\]
+
+\begin{proposition}\label{prop:eig}
+$\beta_h^2$ is the smallest eigenvalue, on the complement of the constant, of
+the generalized problem
+\[
+S\,\mathbf q=\lambda\,M\,\mathbf q .
+\]
+\end{proposition}
+\begin{proof}
+With $|\mathbf v_h|_1^2=\mathbf v^TA\mathbf v$ and
+$(q_h,\nabla\!\cdot\mathbf v_h)=\mathbf q^TB\mathbf v$,
+\[
+\sup_{\mathbf v}\frac{\mathbf q^TB\mathbf v}{(\mathbf v^TA\mathbf v)^{1/2}}
+=\|A^{+/2}B^T\mathbf q\|=(\mathbf q^TS\mathbf q)^{1/2}.
+\]
+Dividing by $\|q_h\|_0=(\mathbf q^TM\mathbf q)^{1/2}$ and minimizing over
+$\mathbf q$ gives the Rayleigh quotient of $(S,M)$.
+\end{proof}
+
+Two consequences:
+\begin{itemize}
+  \item \textbf{The mass matrix is essential.} The eigenvalues of $S$ alone scale
+  with the area of each pressure basis function. Modes on the fine patch, where
+  the cells are $1/4$ the area, then look $\sim4\times$ weaker without being so.
+  Only $\lambda(S,M)$ is mesh-independent in meaning.
+  \item \textbf{An upper bound.} On the continuous level,
+  $\|\nabla\!\cdot\mathbf v\|_0\le|\mathbf v|_1$ for periodic $\mathbf v$, so
+  $\lambda\le1$. Every run below has $\lambda_{\max}=1.0000$.
+\end{itemize}
+
+\subsection{What $\beta_h$ controls}
+For a stable pair the Brezzi theory gives
+\[
+|\mathbf u-\mathbf u_h|_1 \le C_1\inf_{\mathbf v_h}|\mathbf u-\mathbf v_h|_1
++ C_2\inf_{q_h}\|p-q_h\|_0,
+\]
+\[
+\|p-p_h\|_0 \le C_3\inf_{\mathbf v_h}|\mathbf u-\mathbf v_h|_1
++ C_4\inf_{q_h}\|p-q_h\|_0,
+\]
+with $C_1\sim1+1/\beta_h$, $C_2\sim1$, $C_3\sim\beta_h^{-1}(1+\beta_h^{-1})$ and
+$C_4\sim1+1/\beta_h$ (up to the continuity and coercivity constants of the
+Laplacian and divergence forms). Three regimes follow:
+\begin{enumerate}
+  \item \textbf{$\beta_h\ge\beta_0>0$ uniformly in $h$: stable.} The constants are
+  fixed, and the rates are those of the approximation spaces. A small but
+  $h$-independent $\beta_h$ only enlarges the constant.
+  \item \textbf{$\beta_h\to0$ as $h\to0$ (e.g.\ $\beta_h\sim h$): unstable.}
+  Each power of $h$ in $\beta_h$ costs up to one order in the pressure, and
+  possibly in the velocity. The weak modes typically show up in $p_h$ as
+  oscillations (checkerboards).
+  \item \textbf{$\beta_h=0$: singular.} There is a spurious exact null mode
+  (above).
+\end{enumerate}
+$\beta_h$ also governs the solver. With $M$ as preconditioner for the Schur
+complement, the condition number is $\lambda_{\max}/\lambda_{\min}\le1/\beta_h^2$.
+Krylov iteration counts grow like $1/\beta_h$ when $\beta_h$ degrades.
+
+\subsection{Reading the modes}
+The eigenvectors of the smallest $\lambda$ show \emph{which} pressures the
+velocity space controls badly:
+\begin{itemize}[nosep]
+  \item \textbf{global and oscillatory} (checkerboard over the whole domain): an
+  incompatibility of the element pair itself;
+  \item \textbf{localized at the interface}: a defect of the coupling between
+  levels, for example a coarse pressure function that reaches past the last
+  velocity function able to test it;
+  \item \textbf{localized and $h$-independent}: harmless for convergence, but it
+  costs a constant.
+\end{itemize}
+Telling a weak mode from an unstable one needs $\beta_h$ at two or more $N$.
+
+\section{What was observed (set B: $u\in\mathcal S(2,1)$, $v\in\mathcal S(1,2)$, $p\in\mathcal S(1,1)$)}
+
+\paragraph{History of the spurious modes.}
+Each defect below showed up first as a null or near-null mode of $S$:
+\begin{enumerate}
+  \item \textbf{Off-centre quadratics} (before \texttt{CENTERED}). $\partial_xu_h$
+  had knots at the faces, and $Q_h$ at the cell centres. The uniform mesh had
+  4 exact null modes: the constant plus 3 spurious. They were harmless there,
+  because the right-hand side was orthogonal to them. The interface broke that
+  symmetry: two modes became near-null ($\sim5\times10^{-3}$, unweighted), and
+  GMRES stalled.
+  \item \textbf{Orphaned coarse dofs.} Coarse pressure dofs under the fine patch
+  that had lost all their elements were free unknowns with no equation. That
+  gave 8 exact null modes on the stripe at $N=8$, removed by
+  \texttt{\_drop\_unused}.
+  \item \textbf{Off-knot fine edge on the stripe.} A single $+\frac14$ shift left
+  a coarse pressure column reaching half a cell past the last velocity
+  function. That gave a sign-alternating near-null mode at $x=0.5625$, removed
+  by the per-edge signs.
+  \item \textbf{Velocity jump on the square.} The per-edge signs broke
+  continuity on square refinement (jumps $\sim0.1$). The constant then left
+  the kernel: $\lambda_0=2.3\times10^{-7}$ relative, instead of $10^{-16}$. With
+  the uniform shift (\texttt{EDGE\_SIGNS = 'auto'}) it is back to
+  $4\times10^{-14}$.
+\end{enumerate}
+
+\paragraph{Current values} (\texttt{docs/schur\_null.py}; $\lambda$ of
+$S\mathbf q=\lambda M\mathbf q$):
+
+\begin{center}
+\small\begin{tabular}{lcccc>{\raggedright\arraybackslash}p{3.2cm}}
+\toprule
+mesh & $N$ & $\dim\ker S$ & $\beta_h$ & next $\lambda$'s & weakest mode \\
+\midrule
+uniform & 8  & 1 (constant) & $0.930$ & $0.865\ (\times4)$ & global \\
+uniform & 16 & 1 (constant) & $0.930$ & $0.865\ (\times4)$ & global \\
+stripe vertfinecenter & 8 & 1 (constant) & $0.820$ & $0.672,\ 0.675$ & \\
+square finecenter & 8 & 1 (constant) & $0.485$ & $0.235,\ 0.492,\ 0.565$ & fine $p$ dofs near the inner corners \\
+square finecenter & 16 & 1 (constant) & $0.503$ & & fine $p$ dofs near the inner corners \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Interpretation.}
+\begin{itemize}
+  \item \textbf{The pair is inf--sup stable on uniform meshes}, with
+  $\beta_h=0.930$ independent of $N$, and has no spurious modes.
+  \item \textbf{Refinement lowers $\beta_h$} to $0.82$ (stripe) and $0.49$
+  (square). Neither is small in absolute terms. The square's weakest modes are
+  single fine pressure dofs near the inner corners of the fine square, the
+  interface-localized type. They are $h$-independent: at $N=16$,
+  $\beta_h=0.503$ (against $0.485$ at $N=8$), so the square pair is uniformly
+  stable, with a constant about half the uniform one.
+  \item \textbf{The first-order stripe pressure.} With $\beta_h$ of order one,
+  this is not a symptom of instability. By the estimate for $\|p-p_h\|_0$, the
+  pressure error is bounded by the velocity's $H^1$ best-approximation error.
+  That error is first order for this pair, since each velocity component is
+  linear in one direction. The second order seen on uniform meshes is then a
+  superconvergence that the refinement breaks, not the generic rate. This
+  reading predicts $\beta_h$ on the stripe staying near $0.8$ at $N=16$; that
+  has not been checked yet.
+\end{itemize}
+
+\sloppy
+\paragraph{Reproducing.}
+\texttt{python docs/schur\_null.py <repo> <out.png> N rtype rname [nmodes]}, with
+\texttt{rname = none} for the uniform mesh. It prints the smallest $\lambda$,
+$\dim\ker S$ and $\beta_h$, and plots the modes.
+\texttt{StokesFlow.check\_schur\_null} computes the same complement without
+$M$, and with \texttt{inv} where $A$ is singular. It should use the
+pseudo-inverse and the generalized problem above.
+
+\end{document}

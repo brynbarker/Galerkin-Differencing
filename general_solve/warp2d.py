@@ -36,6 +36,14 @@ RAMP = 0.15 # physical width of the ramp of a, b from 1 to 0
 # variable's own) gives the pressure and both velocity components the very same
 # map; 2 makes it C^1, which quadratic shape functions need. None: own order
 MAP_DEGREE = 2
+# cell-grid map, axis with an interface: 'per-edge' gives each fine edge its own
+# +-1/4 shift so both edges sit on coarse knots; 'uniform' uses the first edge's
+# shift for both (one translation of the whole frame). On square refinement the
+# per-edge shift must change sign between the two edges, i.e. along the
+# perpendicular fine edges, where the coarse knots then miss the fine knots and
+# the trace does not nest (jumps ~0.1 at N=8); a closed frame admits only the
+# uniform shift. 'auto': per-edge on stripes, uniform on squares
+EDGE_SIGNS = 'auto'
 
 def _support(p):
 	lo = -((p+1)//2)
@@ -119,6 +127,9 @@ class Shift2D:
 			assert abs(abs(w)-.25) < 1e-9, 'fine edge {} is not a quarter cell off a coarse knot'.format(e)
 			return w/self.s_n
 		v0,v1 = edge_val(b0),edge_val(b1)
+		closed = all(self.box[a][1]-self.box[a][0] < 1-1e-12 for a in (0,1))
+		if EDGE_SIGNS == 'uniform' or (EDGE_SIGNS == 'auto' and closed):
+			v1 = v0 # one translation for the whole frame (the far edge is off a knot)
 		for k in range(per):
 			s0,s1 = H*(k+self.k0[ax]+lo_),H*(k+self.k0[ax]+hi_)
 			best = None

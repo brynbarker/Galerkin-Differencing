@@ -1,0 +1,254 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,enumitem}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\newcommand{\R}{\mathbb{R}}
+
+\title{The constrained Laplacian is symmetric positive definite\\
+(modulo constants)}
+\author{Implementation notes, \texttt{general\_solve} (branch \texttt{bspline})}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{How the matrix is built}
+
+The Laplacian for a single component (\texttt{LaplaceOperator}, kind
+\texttt{'k'}) is assembled in two steps.
+\begin{enumerate}
+  \item \textbf{Element matrices.} Every element $e$ of either level carries a
+  list of dofs and, through its active subsections (\emph{pieces}), a quadrature
+  rule. For a reference-mapped piece (squares, strip trapezoids and triangles),
+  \texttt{Integrator.\_get\_ref\_matrices} gives
+  \[
+  (K_e)_{ab}=\sum_q \omega_q\,(\nabla_{\!r}\phi_a)_q^T\,G_q\,(\nabla_{\!r}\phi_b)_q,
+  \qquad \omega_q=w_q|J_q|,\quad G_q=J_q^{-1}J_q^{-T},
+  \]
+  where $J_q$ is the Jacobian of the piece's map and $\nabla_{\!r}$ the reference
+  gradient. For a warped piece (\texttt{\_warp\_matrix}),
+  $(K_e)_{ab}=\sum_q\omega_q\,\nabla\phi_a(x_q)\cdot\nabla\phi_b(x_q)$, with
+  $\omega_q=w_q\,H^2(1+D')(1+S_t)$.
+  \item \textbf{Assembly and constraints.} The element matrices are summed into
+  the block-diagonal $K=\mathrm{diag}(K_{\text{coarse}},K_{\text{fine}})$ over all
+  dofs. The system matrix is
+  \[
+  A=C^TKC,
+  \]
+  with $C$ (\texttt{spC}) expressing every dof (ghost, periodic image, pinned)
+  in terms of the true dofs.
+\end{enumerate}
+
+\paragraph{The discrete form.}
+For coefficient vectors on all dofs, define
+\[
+a_h(u,v)=\sum_{e}\sum_{P\subset e}\sum_{q\in P}\omega_q\,
+\nabla u_e(x_q)\cdot\nabla v_e(x_q),
+\]
+where $u_e=\sum_{d\in e}u_d\phi_d$ is the function as element $e$ sees it.
+Then $K_{gh}=a_h(\phi_g,\phi_h)$. The \emph{global basis function} of true dof
+$i$ is
+\[
+\Phi_i=\sum_g C_{gi}\,\phi_g ,
+\]
+which is its own function plus every ghost constrained to it. With it,
+$A_{ij}=a_h(\Phi_i,\Phi_j)$, and $\mathbf x^TA\mathbf x=a_h(u_h,u_h)$ for
+$u_h=\sum_ix_i\Phi_i$.
+
+\section{Symmetry}
+
+\begin{lemma}
+$A$ is symmetric.
+\end{lemma}
+\begin{proof}
+$a_h$ is a symmetric bilinear form: the same quadrature points, weights and
+metric are used for trial and test functions, and $G_q$ is symmetric. So
+$A_{ij}=a_h(\Phi_i,\Phi_j)=a_h(\Phi_j,\Phi_i)=A_{ji}$.
+\end{proof}
+
+This is the usual Galerkin property. It holds for any quadrature, mapping or
+constraint matrix, because $A=C^TKC$ with $K=K^T$. No hypothesis is needed.
+
+\section{Positive (semi)definiteness}
+
+\paragraph{Hypotheses.}
+\begin{description}[leftmargin=2.4em,style=nextline]
+  \item[(H1)] \textbf{Positive weights.} $\omega_q>0$ at every quadrature point:
+  positive Gauss weights and orientation-preserving maps ($|J_q|>0$; for warped
+  pieces $1+D'>0$ and $1+S_t>0$).
+  \item[(H2)] \textbf{Nondegenerate metric.} $G_q$ is symmetric positive
+  definite. This holds automatically when $G_q=J_q^{-1}J_q^{-T}$ with $J_q$
+  invertible.
+  \item[(H3)] \textbf{Unisolvent quadrature.} On every piece, if $\nabla u_e$
+  vanishes at all quadrature points of the piece, then $\nabla u_e\equiv0$ on the
+  piece. It suffices that, in the piece's reference coordinates, $u_e$ is a
+  polynomial of degree $\le p$ in each variable and the rule is a tensor Gauss
+  rule with at least $\max p+1$ points per direction. (On warped pieces $u_e$
+  is polynomial in the map's parameters, and $\nabla_{\!u}u_e=0\iff\nabla u_e=0$
+  because the map is invertible.)
+  \item[(H4)] \textbf{Conformity.} The pieces of all elements of both levels
+  partition $\Omega$, and $u_h$ is continuous on $\Omega$. That is, the traces
+  match exactly on every $\Gamma'$.
+  \item[(H5)] \textbf{Linear independence.} The global basis
+  $\{\Phi_i\}$ is linearly independent: $\sum_ix_i\Phi_i\equiv0\Rightarrow
+  \mathbf x=0$.
+\end{description}
+
+\begin{theorem}\label{thm:spd}
+Under (H1)--(H2), $A$ is symmetric positive semidefinite. If in addition
+(H3)--(H5) hold, then on the periodic domain
+\[
+\ker A=\mathrm{span}\{\mathbf 1\},
+\]
+the constant function. Consequently $A$ is positive definite on every
+complement of $\mathbf 1$: after fixing the mean or one value, or for any
+boundary condition that excludes nonzero constants (e.g.\ homogeneous Dirichlet).
+\end{theorem}
+
+\begin{proof}
+\emph{Semidefinite.} Using (H1)--(H2),
+\[
+\mathbf x^TA\mathbf x=a_h(u_h,u_h)=\sum_{e,P,q}\omega_q\,
+(\nabla_{\!r}u_e)_q^TG_q(\nabla_{\!r}u_e)_q
+=\sum_{e,P,q}\omega_q\,\big|J_q^{-T}(\nabla_{\!r}u_e)_q\big|^2\ \ge\ 0 .
+\]
+
+\emph{Kernel.} Suppose $\mathbf x^TA\mathbf x=0$.
+\begin{enumerate}
+  \item Every term is nonnegative, so each vanishes. With $\omega_q>0$ and $G_q$
+  definite, $\nabla u_e(x_q)=0$ at every quadrature point of every piece.
+  \item By (H3), $\nabla u_e\equiv0$ on each piece, so $u_h$ is piecewise
+  constant on the partition of (H4).
+  \item By (H4), $u_h$ is continuous. A continuous piecewise-constant function
+  on the connected domain $\Omega$ is constant: $u_h\equiv c$.
+  \item Each level's basis is a partition of unity, and the constraints
+  reproduce constants ($C\mathbf 1=\mathbf 1$). So
+  $\sum_i\Phi_i=\sum_g(C\mathbf 1)_g\phi_g\equiv1$, and $\mathbf x=c\mathbf 1$
+  also represents $c$.
+  \item By (H5) the representation is unique, so $\mathbf x=c\mathbf 1$.
+\end{enumerate}
+Conversely $\nabla(c)=0$ gives $A\mathbf 1=0$, so $\ker A=\mathrm{span}\{\mathbf 1\}$.
+On any subspace $W$ with $W\cap\mathrm{span}\{\mathbf 1\}=\{0\}$,
+$\mathbf x^TA\mathbf x>0$ for $\mathbf x\ne0$.
+\end{proof}
+
+\section{A uniform lower bound}
+
+\begin{corollary}
+Suppose (H4) holds and $a_h$ integrates exactly, so that
+$a_h(u_h,u_h)=|u_h|_{H^1}^2$. Then for $u_h$ with zero mean,
+\[
+\mathbf x^TA\mathbf x\ \ge\ 4\pi^2\,\mathbf x^TM\mathbf x ,
+\]
+where $M$ is the constrained mass matrix. That is, the eigenvalues of
+$A\mathbf x=\lambda M\mathbf x$ on the mean-zero subspace are $\ge4\pi^2$,
+independent of $h$.
+\end{corollary}
+\begin{proof}
+By (H4), $V_h\subset H^1_{\text{per}}(\Omega)$, so the Poincar\'e inequality for
+the periodic unit square applies: $\|u\|_0^2\le(4\pi^2)^{-1}|u|_1^2$ for mean-zero
+$u$. Here $4\pi^2$ is the first nonzero eigenvalue of $-\Delta$.
+\end{proof}
+With inexact quadrature, the bound holds up to the quadrature error. This
+corollary is what makes $A$ ``uniformly'' positive definite. The theorem alone
+only guarantees $\lambda_{\min}>0$ on each mesh.
+
+\section{Where each hypothesis comes from in the code, and how it can fail}
+
+\begin{center}
+\small
+\begin{tabular}{p{1.1cm}p{6.3cm}p{6.6cm}}
+\toprule
+ & ensured by & fails if \\
+\midrule
+(H1) & Gauss weights; orientation-preserving element maps; the warp is
+monotone (\texttt{warp.py} asserts $1+HD'>0$) &
+a warp folds over ($1+S_t>0$ in \texttt{warp2d} is not asserted); or a quadrature rule
+has a negative weight. The degree-3 triangle rule (Strang--Fix, centroid weight
+$-0.5625$) did; it is no longer selected. \\
+(H2) & invertible affine or bilinear piece maps ($J_q$ nonsingular) &
+a degenerate trapezoid or triangle (zero area). \\
+(H3) & tensor Gauss rules with $\ge p+1$ points; warped pieces split at every
+knot line and knot curve & a piece crosses a knot (the integrand is not one
+polynomial) with too few points. \\
+(H4) & the pieces cover $\Omega$ once (area $=1$, checked by the divergence
+overlay); exact trace matching on $\Gamma'$ & the coarse trace is not in the fine
+trace space, e.g.\ per-edge signs on a square (jumps $\sim0.1$). \\
+(H5) & B-splines are locally linearly independent; ghosts are eliminated,
+not kept as unknowns; \texttt{\_drop\_unused} pins dofs with no support &
+a true dof has no support anywhere ($\Phi_i\equiv0$), as the orphaned coarse
+dofs under the fine patch did before \texttt{\_drop\_unused}. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{remark}[Why the constraints are essential]
+The unconstrained $K$ is block diagonal over the two levels, so it has at least
+one constant mode \emph{per level}, plus a zero row for every dof whose function
+meets no element. It is not definite modulo the global constant. It is $C$
+(continuity across $\Gamma'$, periodic identification, pinning of unsupported
+dofs) that reduces the kernel to the single global constant, through (H4) and
+(H5).
+\end{remark}
+
+\begin{remark}[Side-centred data]
+Nothing in the proof depends on the data location. With \texttt{CENTERED},
+\texttt{xside} $[2,1]$ and \texttt{yside} $[1,2]$ are built on the cell geometry
+and use the shared cell map; the hypotheses are the same.
+\end{remark}
+
+\begin{remark}[Vector Laplacian]
+For Stokes, $A=\mathrm{diag}(A_u,A_v)$ is symmetric positive semidefinite with
+kernel spanned by the two constant velocities. That is the kernel the
+pseudo-inverse handles in \texttt{schur\_stability.tex}.
+\end{remark}
+
+\sloppy
+\section{Numerical check}
+\texttt{python docs/laplace\_spd\_check.py <repo> [N] [rtype] [rname]} evaluates
+each hypothesis and the conclusion. It reports
+\begin{itemize}[nosep]
+  \item the minimum of $\omega_q$ and of the eigenvalues of $G_q$;
+  \item the symmetry and definiteness of every $K_e$;
+  \item $C\mathbf 1=\mathbf 1$ and the rank of $C$;
+  \item the symmetry, kernel dimension and spectrum of $A$, and the kernel
+  dimension of the unconstrained $K$.
+\end{itemize}
+
+\paragraph{Results} (square finecenter, $N=8$, the most general mesh: strips,
+corners and warped elements). Here $\lambda_{1}$ is the smallest nonzero
+eigenvalue.
+
+\begin{center}
+\small
+\begin{tabular}{lcccccc}
+\toprule
+variable & $\min\omega_q$ & $\min\lambda(G_q)$ & $\mathrm{rank}\,C$ & $\|A-A^T\|$ & $\dim\ker A$ & $\lambda_1(A)$ \\
+\midrule
+\texttt{xside} $[2,1]$ & $6.3\times10^{-9}$ & $0.76$ & full (76) & $2\times10^{-16}$ & 1 & $6.1\times10^{-2}$ \\
+\texttt{yside} $[1,2]$ & $6.3\times10^{-9}$ & $0.76$ & full (76) & $1\times10^{-16}$ & 1 & $6.1\times10^{-2}$ \\
+\texttt{cell} $[1,1]$ & $5.0\times10^{-8}$ & $0.76$ & full (79) & $2\times10^{-16}$ & 1 & $3.1\times10^{-1}$ \\
+\texttt{xside} $[3,2]$ & $-7.0\times10^{-2}$\,$^*$ & $0.61$ & full (79) & $8\times10^{-17}$ & 1 & $6.1\times10^{-3}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+In every case $A\mathbf 1=0$ to $10^{-13}$, every element matrix is symmetric
+positive semidefinite (smallest eigenvalue $\ge-10^{-16}$), and the unconstrained
+$K$ has a kernel of dimension 39--59 that $C$ reduces to 1. $C\mathbf 1=\mathbf 1$
+holds on every row except those of pinned, unsupported dofs (zero rows, e.g.\ one
+for \texttt{cell}), which have no effect on $u_h$.
+
+$^*$The negative weight sits in the triangle and \texttt{qin}/\texttt{qout}
+tables of the degree-3 rule. On this mesh \emph{no} element uses those tables:
+every strip triangle is warped and integrated with tensor Gauss rules. So H1
+holds for the elements actually used. On meshes where set A triangles keep their own maps (stripe,
+\texttt{warp.py}), H1 was violated. \textbf{Fixed:} \texttt{Integrator} now
+replaces the degree-3 rule with the 6-point degree-4 rule, whose weights are
+positive. The recheck of \texttt{xside} $[3,2]$ on the stripe gives
+$\min\omega_q=+1.0\times10^{-7}$, $\|A-A^T\|=10^{-16}$ and $\dim\ker A=1$.
+
+\end{document}

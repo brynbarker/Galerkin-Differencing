@@ -1,0 +1,560 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,array}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\setlist{itemsep=2pt,topsep=4pt}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Vh}{V_h}
+\newcommand{\Qh}{Q_h}
+\DeclareMathOperator{\diver}{div}
+\DeclareMathOperator{\curl}{curl}
+
+\title{Divergence, pseudo-divergence and the Laplacian:\\
+from MAC finite differences to refined Galerkin differencing}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+On a staggered (MAC) grid the discrete Laplacian factors exactly as a
+divergence times a gradient, and the gradient is minus the transpose of the
+divergence. This note records how that structure carries over to the B-spline
+Galerkin-differencing (GD) discretization in this code, on uniform meshes and
+after zigzag refinement. On uniform meshes the Stokes divergence $B$ supplies
+half of an exact factorization of the velocity Laplacian. After refinement it
+no longer does, but an exact factorization $A=(EC)^{T}M_W(EC)$ still exists and
+is constructed explicitly: $E$ is a $\pm1$ difference matrix on each level, $C$
+is the constraint matrix, and $M_W$ is the mass matrix of the derivative
+splines. The pseudo-gradient $EC$ and the pseudo-divergence $-(EC)^{T}$ are
+the exact square root of the refined Laplacian, and they are not the Stokes
+pair.
+\end{abstract}
+
+\section{Why a square root}
+
+Let $A$ be a symmetric positive semidefinite matrix whose kernel is the
+constants. A \emph{square root} here means a factorization
+\begin{equation}\label{eq:root}
+  A = G^{T} M G, \qquad M \text{ symmetric positive definite},
+\end{equation}
+with $G$ a discrete gradient: a sparse, local map from scalar degrees of
+freedom to a space of vector quantities, with $\ker G=\ker A$. The matrix
+$-G^{T}$ (or $-G^{T}M$, depending on where the mass sits) is then the matching
+\emph{pseudo-divergence}. Any SPD matrix has many algebraic square roots
+(Cholesky, eigenvalues); what is wanted is the structured one, because it
+\begin{itemize}
+  \item makes the energy identity $y^{T}Ay=\|Gy\|_{M}^{2}$ hold exactly, so
+  positivity is visible term by term;
+  \item gives a discrete gradient whose kernel is exactly the constants, so no
+  spurious checkerboard modes are hidden in $A$;
+  \item provides the divergence/gradient pair that projection methods and
+  Helmholtz--Hodge splittings need, with $-\diver\nabla$ reproducing the
+  Laplacian that the solver actually uses;
+  \item is a necessary condition for $A$ to stay SPD at all: losing it under
+  refinement is the usual way refined Laplacians stop being symmetric or
+  definite.
+\end{itemize}
+
+\section{Standard finite differences: the MAC grid}
+
+\subsection{One dimension}
+Put scalars $p_i$ at cell centres $x_i=(i+\tfrac12)h$ and fluxes at faces
+$x_{i+1/2}$. The face-to-cell difference and its transpose are
+\[
+  (D u)_i = \frac{u_{i+1/2}-u_{i-1/2}}{h}, \qquad
+  (D^{T}p)_{i+1/2} = \frac{p_i-p_{i+1}}{h},
+\]
+so the gradient at faces is $G=-D^{T}$. The three-point Laplacian is
+\[
+  -(L p)_i = \frac{-p_{i-1}+2p_i-p_{i+1}}{h^{2}}
+  \quad\Longrightarrow\quad
+  -L = D D^{T} = -D G .
+\]
+The divergence is an exact square root of the Laplacian. On a periodic grid
+$\ker D^{T}$ is the constants, and $-L$ is SPD on mean-zero vectors.
+
+\subsection{Two dimensions}
+MAC stores $p$ at cell centres, $u$ on $x$-faces and $v$ on $y$-faces. With
+the 1D differences $D_x,D_y$ acting in each direction,
+\[
+  \mathcal{D}=\begin{bmatrix}D_x & D_y\end{bmatrix},\qquad
+  \mathcal{G}=-\mathcal{D}^{T},\qquad
+  -L_p = \mathcal{D}\mathcal{D}^{T}= D_xD_x^{T}+D_yD_y^{T}.
+\]
+The \emph{velocity} Laplacian factors the same way, but it needs two
+difference operators per component, because the two derivatives of $u$ live
+in different places:
+\begin{itemize}
+  \item $\partial u/\partial x$ lives at cell centres (the pressure points);
+  the difference is the $x$-part of the divergence, $D_x$;
+  \item $\partial u/\partial y$ lives at cell corners (the vorticity points);
+  the difference $D_y^{c}$ is a face-to-corner difference, not part of the
+  divergence.
+\end{itemize}
+Then
+\[
+  -L_u = D_x^{T}D_x + (D_y^{c})^{T}D_y^{c},
+\]
+and summing over the two components gives the discrete form of
+$-\Delta=-\nabla\diver+\curl^{*}\curl$:
+\begin{equation}\label{eq:mac-split}
+  -L_{\mathbf u} = \mathcal{D}^{T}\mathcal{D} + \mathcal{C}^{T}\mathcal{C},
+\end{equation}
+with $\mathcal{C}$ the corner curl. On a uniform MAC grid both halves are
+exact; this is why MAC is stable, conserves mass exactly, and has a pressure
+Poisson equation that is literally $\mathcal{D}\mathcal{G}$.
+
+\subsection{What refinement usually does}
+At a coarse--fine interface a finite-difference stencil needs values that do
+not exist on the other level. They are supplied by interpolated ghost values,
+and the Laplacian becomes ``difference of interpolated differences''. Unless
+the fluxes are constructed conservatively and the interpolation is the
+transpose of the restriction, the composite operator is not symmetric, and it
+need not be definite. Even when flux matching restores conservation, the
+composite operator is generally not of the form $G^{T}MG$ with a local $G$:
+the square-root structure is the first thing lost. Recovering it after
+refinement is the goal of this note.
+
+\section{The GD Laplacian}
+
+For one velocity component with tensor B-spline basis $\{\phi_g\}$ on each
+level, the code assembles the broken stiffness matrix level by level and
+element by element,
+\[
+  K_{gh} = \sum_{\text{levels}}\ \sum_{e}\ \sum_{q}
+  \omega_{q}\,\nabla\phi_g(x_q)\cdot\nabla\phi_h(x_q),
+\]
+over each level's own elements (pieces of the zigzag strips included, warped
+elements with their own quadrature). The ghost dofs are eliminated by the
+constraint matrix $C$ (true dofs to all dofs), so the system matrix is
+\[
+  A = C^{T} K C .
+\]
+Symmetry is automatic. The companion note \texttt{laplace\_spd.tex} proves
+that $\ker A$ is exactly the constants under five checkable conditions
+(positive weights, SPD metric, unisolvent quadrature, conformity, linear
+independence), and checks them numerically. The negative weight of the
+4-point triangle rule was the one violation found, and it is fixed.
+
+\section{Construction of the exact pseudo-divergence}
+
+\subsection{The derivative identity}
+Let $N_p$ be the cardinal B-spline of degree $p$ on $[0,p+1]$. Then
+\begin{equation}\label{eq:deriv}
+  \frac{d}{dt}N_p(t-s) = N_{p-1}(t-s) - N_{p-1}(t-s-1).
+\end{equation}
+For a tensor basis function $\phi(A)=N_p(A_x-s_x)\,N_q(A_y-s_y)$ in knot
+coordinates $A$,
+\[
+  \frac{\partial\phi}{\partial A_x}
+  = \bigl[N_{p-1}(A_x-s_x)-N_{p-1}(A_x-s_x-1)\bigr]N_q(A_y-s_y),
+\]
+and similarly in $y$. Each derivative is a difference, with coefficients
+$\pm1$, of two \emph{derivative splines} of degree $(p-1,q)$ (or $(p,q-1)$)
+on the same knots. This is the B-spline form of the MAC difference.
+
+\subsection{The pieces}
+\begin{description}[leftmargin=1.5em]
+  \item[$W$, the derivative splines.] For each level, the functions
+  $\hat\psi=N_{p-1}\otimes N_q$ (the $x$-route) and $N_p\otimes N_{q-1}$ (the
+  $y$-route), at every shift that occurs. For set B, $u\in[2,1]$: the
+  $x$-route is $[1,1]$, the cell-centred pressure space; the $y$-route is
+  $[2,0]$, boxes in $y$ centred on the corners. These are exactly MAC's
+  centre and corner locations.
+  \item[Covariant pull-back.] Each level maps physical points $X$ to knot
+  coordinates $A(X)$ (identity, stripe warp or the shared cell map). By the
+  chain rule $\nabla_X\phi = J^{T}\nabla_A\phi$ with $J=\partial A/\partial X$,
+  so the physical vector function attached to a derivative spline is
+  \[
+    \psi_k(X) = \hat\psi_k\bigl(A(X)\bigr)\,J_{a_k,:}(X),
+  \]
+  where $a_k$ is its route (row $a_k$ of $J$).
+  \item[$E$, the difference matrix.] One column per canonical dof (periodic
+  copies identified), two nonzeros $\pm1$ per route, from
+  \eqref{eq:deriv}. Then, pointwise and on every level,
+  \begin{equation}\label{eq:pointwise}
+    \nabla\phi_g(X) = \sum_k E_{kg}\,\psi_k(X).
+  \end{equation}
+  The $1/h$ of MAC sits in $J$, not in $E$.
+  \item[$M_W$, the derivative-spline mass.]
+  $(M_W)_{kl}=\sum_{\text{levels}}\sum_e\sum_q \omega_q\,
+  \psi_k(x_q)\cdot\psi_l(x_q)$, over the same elements, points and weights as
+  $K$. The $\psi$'s of different levels never meet, so $M_W$ is block
+  diagonal by level.
+\end{description}
+
+\subsection{The theorem}
+\begin{theorem}\label{thm:root}
+With $E$, $M_W$ and $C$ as above, $K=E^{T}M_WE$ and therefore
+\[
+  A = C^{T}KC = G^{T}M_W\,G,\qquad G := EC .
+\]
+$M_W$ is symmetric positive semidefinite whenever the quadrature weights are
+positive. Writing $M_W=R^{T}R$, $A=(RG)^{T}(RG)$ and $\ker A=\ker(RG)$. If in
+addition the derivative splines are linearly independent on the quadrature
+points of each level, $M_W$ is SPD and $\ker A=\ker G$.
+\end{theorem}
+\begin{proof}
+Insert \eqref{eq:pointwise} into the definition of $K$:
+$K_{gh}=\sum\omega_q\sum_{k,l}E_{kg}\psi_k\cdot\psi_lE_{lh}=(E^{T}M_WE)_{gh}$,
+term by term at each quadrature point. Multiply by $C^{T}$ and $C$. Positive
+weights give $z^{T}M_Wz=\sum_q\omega_q|\sum_k z_k\psi_k(x_q)|^{2}\ge0$. For the
+kernel: $y^{T}Ay=\|RGy\|^{2}$, so $Ay=0\iff RGy=0$, and $RGy=0\iff Gy=0$ when
+$M_W$ is definite.
+\end{proof}
+
+\paragraph{Massless derivative splines.} On refined meshes $M_W$ is only
+semidefinite. Each level integrates only over its own active elements, so a
+derivative spline whose support lies in the other level's region (a fine
+$\psi$ outside the fine patch, a coarse $\psi$ deep inside it), or a combination
+of splines that cancels at every active quadrature point, carries no mass. The
+pseudo-gradient \emph{does} reach these directions ($G$ has unit-size
+components in $\ker M_W$), because $E$ differences every dof of a level,
+ghosts included. They are harmless: the corresponding $\psi$ vanish wherever
+that level is integrated, so they never appear in $\nabla u_h$ on the active
+region, and they drop out of $A$, of the noise, and of $RG$. The square root
+to use is therefore $RG$, or equivalently $G$ restricted to
+$(\ker M_W)^{\perp}$; dropping the massless rows also shrinks the noise
+operator.
+
+The identity is exact for \emph{any} quadrature, as long as $M_W$ uses the
+same one as $K$; it is a statement about the assembled matrices, not about
+integration accuracy. It holds on refined meshes because nothing in the proof
+uses continuity: the broken sum over levels and the ghost elimination through
+$C$ pass through unchanged.
+
+\subsection{The pseudo-gradient and pseudo-divergence}
+\[
+  \text{pseudo-gradient } G=EC:\ \R^{n_{\text{true}}}\to\R^{n_W},\qquad
+  \text{pseudo-divergence } \widetilde{\mathcal D} = -G^{T}M_W:\
+  \R^{n_W}\to\R^{n_{\text{true}}},
+\]
+so that $-\widetilde{\mathcal D}G = A$. A literal matrix square root follows
+from a factor of the block-diagonal $M_W=R^{T}R$: $A=(REC)^{T}(REC)$. On
+refined meshes $M_W$ is semidefinite, so $R$ comes from a symmetric eigen
+square root (or a pivoted Cholesky) rather than a plain Cholesky factor.
+
+\subsection{Broken versus conforming $W$}
+$W$ is \emph{broken}: each level keeps its own derivative splines, and nothing
+ties a coarse $\psi$ to a fine one across the interface. This is the choice
+that makes Theorem~\ref{thm:root} exact with no further conditions. A
+conforming $W$ (continuous vector fields, with constraints of its own) would
+need those constraints to commute with $E$, i.e.\ $E C = C_W E_{\text{true}}$;
+that is a stronger, mesh-dependent property, and it is not needed for $A$ to
+have an exact square root.
+
+\section{Relation to the Stokes divergence $B$}
+
+The Stokes divergence $B_{ij}=-\int q_i\,\diver\mathbf v_j$ couples velocity to
+the pressure space $\Qh=[1,1]$. On the velocity side it gives
+$B^{T}M_p^{-1}B$, the matrix of the form $(\Pi_{\Qh}\diver\mathbf u,
+\Pi_{\Qh}\diver\mathbf v)$, where $\Pi_{\Qh}$ is the $L^2$ projection.
+
+\paragraph{Uniform mesh: $B$ is half of the square root.}
+With centred knots, $\partial_x[2,1]=[1,1]=\Qh$, so the $x$-route of $E$ lands
+in the pressure space and $B_x=-M_pE_x$. Then
+\[
+  B_x^{T}M_p^{-1}B_x = E_x^{T}M_pE_x
+  \quad\text{and}\quad
+  A = B^{T}M_p^{-1}B + (\curl\mathbf u,\curl\mathbf v),
+\]
+the GD version of \eqref{eq:mac-split}. Verified at $N=8$:
+$A_u$ against the tensor form $5\times10^{-15}$; $B_x^{T}M_p^{-1}B_x$ against
+$K_2\otimes M_1$, $2\times10^{-15}$; the remainder against the curl Gram matrix,
+$5.3\times10^{-15}$.
+
+\paragraph{Refined mesh: $B$ is a lower bound, not a factor.}
+After refinement, $\diver\Vh\not\subset\Qh$, for two reasons:
+\begin{itemize}
+  \item the gradient transforms covariantly, so $\partial_x u$ carries the
+  factor $J$ of the warp, while the pressure is pulled back as a scalar;
+  \item $\Qh$ is a constrained (continuous) space, and the constraints do not
+  commute with $\partial_x$.
+\end{itemize}
+The projection then loses part of $\diver\mathbf u$, and only the inequality
+survives:
+\[
+  A - B^{T}M_p^{-1}B \succeq 0 .
+\]
+Measured minimum eigenvalues: stripe $-1\times10^{-15}$, square
+$-2.2\times10^{-9}$ (the residual nonconformity on the square). The $x$-route
+alone, $A_u-B_x^{T}M_p^{-1}B_x$, is $\ge-3\times10^{-15}$ on both.
+
+\paragraph{The two roles are different.} $B$ is chosen for the Stokes
+problem: it must be inf--sup stable. With the pressure mass matrix,
+$\beta_h=0.930$ (uniform, $N$-independent), $0.820$ (stripe, $N=8$), and
+$0.485$, $0.503$ (square, $N=8,16$). The square root $G$ is chosen for the
+Laplacian: it must reproduce $A$ exactly. On the uniform mesh the two coincide
+in the $x$-route; after refinement they need not, and nothing in the method
+requires them to.
+
+\paragraph{The pressure side.} The analogous question for the pressure
+Laplacian $A_p$ has the same answer. The MAC-type pseudo-divergence, built on
+$S(0,1)\times S(1,0)$, reproduces $A_p$ exactly on the uniform mesh
+($4\times10^{-16}$). The Stokes product $BM_u^{-1}B^{T}$ is only spectrally
+equivalent to it, since $\nabla\Qh\not\subset\Vh$: the generalized eigenvalues
+of $(BM_u^{-1}B^{T},A_p)$ lie in $[0.76,0.95]$ (uniform), $[0.51,0.98]$
+(stripe) and $[0.18,0.97]$ (square).
+
+\section{Sparsity: Stokes divergence against pseudo-divergence}
+
+Figure~\ref{fig:sparsity} compares the patterns column by column, i.e.\ the
+footprint of one velocity dof $u_g$ under each operator.
+\begin{itemize}
+  \item \textbf{$B_x$} couples $u_g$ to every pressure dof whose support meets
+  its own: $3\times4=12$ entries for $u\in[2,1]$, $p\in[1,1]$, and the same
+  count after refinement.
+  \item \textbf{$G=EC$} on the uniform mesh has exactly four entries, all
+  $\pm1$: the two cell-centre splines on either side of the face (the
+  $x$-route, MAC's divergence stencil) and the two corner splines above and
+  below (the $y$-route, MAC's vorticity stencil). This is the MAC gradient
+  stencil verbatim.
+  \item \textbf{After refinement} most columns keep the MAC pattern: on the
+  square at $N=8$ the median column of $G$ still has 4 entries. A coarse dof
+  that ghosts depend on acquires, through $C$, entries on the fine derivative
+  splines; for the worst one (bottom row) that is 84 entries, 80 of them fine.
+  The fine entries are ghost weights, all below $10^{-3}$ of the $\pm1$
+  entries (white on the logarithmic scale), and they reach about two coarse
+  cells into the fine patch. $B_x$ grows the same way, to 35 entries.
+  \item \textbf{$M_WG$} (the pseudo-divergence, transposed) spreads $G$ by one
+  mass-matrix stencil. This is the only place where GD is wider than MAC, and
+  it is why noise is better generated at quadrature points
+  (Section~\ref{sec:dfdb}) than through $M_W^{1/2}$.
+\end{itemize}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{pseudo_div_sparsity.png}
+\caption{Top: matrix patterns on a uniform $N=4$ mesh (columns are $u$ dofs).
+Middle and bottom: the footprint of one $u$ dof (star) under $B_x$ (circles,
+pressure dofs), $G=EC$ and $M_WG$ (squares: $\partial_x$ splines at cell
+centres; triangles: $\partial_y$ splines at corners), on the uniform mesh and,
+for the coarse dof that the most ghosts depend on, under square refinement
+($N=8$; dashed: fine patch).}
+\label{fig:sparsity}
+\end{figure}
+
+\section{Fluctuation--dissipation balance}\label{sec:dfdb}
+
+\subsection{The condition}
+Linearized fluctuating hydrodynamics for one velocity component, in the
+Galerkin form used here, reads
+\begin{equation}\label{eq:sde}
+  M\,du = -A\,u\,dt + \sqrt{2k_BT}\,N\,dW,
+\end{equation}
+with $M$ the (constrained) velocity mass matrix, $A$ the Laplacian and $dW$ a
+vector of independent Wiener increments. The discrete Gibbs--Boltzmann
+distribution for the kinetic energy $\tfrac12u^{T}Mu$ has covariance
+$k_BT\,M^{-1}$ (on the complement of the conserved mode $1^{T}Mu$). Writing
+\eqref{eq:sde} as $du=Lu\,dt+K\,dW$ with $L=-M^{-1}A$ and
+$K=\sqrt{2k_BT}M^{-1}N$, the stationary covariance $\mathcal C$ solves
+$L\mathcal C+\mathcal CL^{T}=-KK^{T}$, and $\mathcal C=k_BTM^{-1}$ is the
+solution if and only if
+\begin{equation}\label{eq:dfdb}
+  N N^{T} = A .
+\end{equation}
+This is discrete fluctuation--dissipation balance (DFDB): the noise operator
+must be an exact square root of the dissipation operator. Positive
+definiteness of $A$ is necessary; an exact \emph{local} factorization is what
+makes the noise cheap to generate.
+
+\paragraph{Too little noise is too cold.} If instead $NN^{T}=A'\preceq A$, then
+with $\hat A=M^{-1/2}AM^{-1/2}$ and $\mathcal C=k_BTM^{-1/2}XM^{-1/2}$,
+$\hat A(I-X)+(I-X)\hat A=2(\hat A-\hat A')\succeq0$, and since the Lyapunov
+operator has a positivity-preserving inverse, $X\preceq I$: every mode is at
+or below the correct temperature, and strictly below in the modes where
+$A-A'$ acts.
+
+\subsection{MAC: the divergence scales the noise}
+On the MAC grid the momentum noise is the tensor divergence of a white-noise
+stochastic stress: diagonal components at cell centres, off-diagonal at
+corners. The viscous operator is that tensor divergence times its adjoint
+\eqref{eq:mac-split}, and the mass is $h^2I$, so \eqref{eq:dfdb} holds with the
+noise built from the same differences as the incompressibility constraint.
+This is why the divergence operator can be used directly to scale the noise:
+on a uniform staggered grid the Stokes divergence and the pseudo-divergence
+are the same matrix.
+
+\subsection{GD: two exact noise operators}
+\begin{description}[leftmargin=1.5em]
+  \item[Quadrature-point stress.] Since
+  $K=\sum_q\omega_q\nabla\Phi(x_q)^{T}\nabla\Phi(x_q)$ term by term,
+  \[
+    N\xi = C^{T}\sum_q\sqrt{\omega_q}\,\nabla\Phi(x_q)^{T}\xi_q,
+    \qquad \xi_q\sim\mathcal N(0,I_2)\ \text{independent},
+  \]
+  satisfies $NN^{T}=C^{T}KC=A$ exactly, for any quadrature with
+  \emph{positive} weights. It is a white-noise stress at each quadrature
+  point followed by the weak, constrained divergence: the FE form of MAC's
+  stochastic stress (MAC is the case of one point per cell centre and
+  corner). It is local, needs no factorization, and on refined meshes it
+  automatically uses the same elements, warped quadrature and constraints as
+  $A$. The negative weight of the 4-point triangle rule would make
+  $\sqrt{\omega_q}$ imaginary; this is a second reason for the switch to the
+  6-point rule.
+  \item[Derivative splines.] With $M_W=R^{T}R$ (block diagonal by level),
+  $N=(EC)^{T}R^{T}$ gives $NN^{T}=G^{T}M_WG=A$. It uses one random number per
+  derivative spline instead of two per quadrature point, at the cost of a
+  Cholesky factor of $M_W$.
+\end{description}
+
+\paragraph{Using $B$ to scale the noise.} On the uniform mesh the
+$x$-route of $G$ is $-M_p^{-1}B_x$, so MAC's recipe carries over unchanged.
+After refinement $B^{T}M_p^{-1}B\preceq A-(\text{curl part})$ with a nonzero
+deficit, so noise scaled by $B$ is too weak in exactly the modes where
+$\diver\Vh\not\subset\Qh$, and by the argument above those modes equilibrate
+too cold. The pseudo-divergence restores the balance; $B$ keeps its role of
+enforcing the constraint.
+
+\paragraph{Incompressibility.} For Stokes, the constraint is enforced by the
+saddle-point solve with $B$, which applies the same discrete projection to the
+dissipative and the stochastic terms. The equilibrium covariance is then $k_BT$
+times the $M$-orthogonal projection of $M^{-1}$ onto discretely divergence-free
+fields, and \eqref{eq:dfdb} for the velocity Laplacian is still the
+condition. This has not been checked numerically yet.
+
+\subsection{Time integration}
+DFDB also constrains the integrator. Crank--Nicolson,
+\[
+  (M+\tfrac{\Delta t}{2}A)u^{n+1}=(M-\tfrac{\Delta t}{2}A)u^n
+  +\sqrt{2k_BT\Delta t}\,N\xi^n,
+\]
+has stationary covariance exactly
+$k_BTM^{-1}$ for every $\Delta t$: with $M_\pm=M\pm\tfrac{\Delta t}{2}A$,
+\[
+  M_+M^{-1}M_+ - M_-M^{-1}M_- = 2\Delta t\,A = 2\Delta t\,NN^{T}.
+\]
+Euler--Maruyama has an $O(\Delta t\,\lambda_{\max})$ error in the
+covariance of the stiffest modes.
+
+\subsection{Checks}
+\texttt{dfdb\_check.py} assembles both noise operators, compares $NN^{T}$ with
+$A$, samples the quadrature-point noise, and computes the exact stationary
+covariance of both integrators from the discrete Lyapunov equation.
+
+\begin{center}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+mesh, comp. & $\min\omega_q$ & $NN^{T}$ (quad.) & $NN^{T}$ ($M_W$) & Monte Carlo & CN, all $\Delta t$ & EM${}^{*}$\\
+\midrule
+uniform, $u$ & $3.0\times10^{-4}$ & $8.8\times10^{-16}$ & $7.5\times10^{-16}$ & $0.021\ (0.028)$ & $\le4\times10^{-13}$ & $2.8\times10^{-2}$
+\\
+uniform, $v$ & $3.0\times10^{-4}$ & $6.3\times10^{-16}$ & $7.5\times10^{-16}$ & $0.019\ (0.028)$ & $\le8\times10^{-13}$ & $2.8\times10^{-2}$
+\\
+stripe, $u$ & $9.8\times10^{-11}$ & $9.3\times10^{-16}$ & $1.7\times10^{-15}$ & $0.021\ (0.028)$ & $\le2\times10^{-12}$ & $3.2\times10^{-2}$
+\\
+stripe, $v$ & $9.8\times10^{-11}$ & $1.1\times10^{-15}$ & $1.2\times10^{-15}$ & $0.018\ (0.028)$ & $\le4\times10^{-12}$ & $3.2\times10^{-2}$
+\\
+square, $u$ & $9.8\times10^{-11}$ & $1.1\times10^{-15}$ & $1.4\times10^{-15}$ & $0.020\ (0.028)$ & $\le3\times10^{-13}$ & $2.2\times10^{-2}$
+\\
+square, $v$ & $9.8\times10^{-11}$ & $8.5\times10^{-16}$ & $1.8\times10^{-15}$ & $0.024\ (0.028)$ & $\le3\times10^{-12}$ & $2.2\times10^{-2}$
+\\
+\bottomrule
+\end{tabular}
+\end{center}
+$NN^{T}$ columns: $\|NN^{T}-A\|_{\max}/\|A\|_{\max}$. Monte Carlo: largest
+normalized entry error of the sample covariance of $4\times10^{4}$ draws, with
+the sampling level in parentheses. CN and EM: relative error of the exact
+stationary covariance against $M^{-1}$; ${}^{*}$EM at
+$\Delta t\,\lambda_{\max}=0.1$ (it is $2.7\times10^{-3}$, $2.8\times10^{-2}$ and
+$0.16$ at $\Delta t\,\lambda_{\max}=0.01,\ 0.1,\ 0.5$ on the uniform mesh, linear
+in $\Delta t$ as expected). Refined meshes: stripe vertfinecenter and
+square finecenter, $N=8$. Their smallest weights are positive but tiny: they
+come from slivers of the zigzag strip, and they enter the quadrature-point
+noise only through $\sqrt{\omega_q}$, so they cost nothing in accuracy.
+
+\section{Results}
+
+Velocity components of set B, $N=8$. ``pointwise'' is the largest error in
+\eqref{eq:pointwise} at sampled quadrature points; ``factor'' is
+$\|A-G^{T}M_WG\|_{\max}/\|A\|_{\max}$. ``massless'' counts eigenvalues of
+$M_W$ below $10^{-12}\lambda_{\max}$ (all of them are round-off, $|\lambda|<4\times10^{-16}$);
+$\lambda_{+}$ is the range of the rest. The pointwise identity
+\eqref{eq:pointwise} was checked on the uniform mesh ($8.9\times10^{-16}$ for
+both components); the refined rows were checked through the factorization.
+$\dim\ker A$ on the square is from \texttt{laplace\_spd.tex};
+${}^{\dagger}$on the stripe it is expected (the same SPD argument applies) but
+was not computed separately.
+
+\begin{center}
+\small
+\begin{tabular}{llccccc}
+\toprule
+mesh & component & $n_W\times n_{\rm true}$ & massless & $\lambda_{+}(M_W)$ & factor & $\dim\ker A$\\
+\midrule
+uniform & $u\ [2,1]$ & $128\times64$ & 0 & $[0.11,\,1.0]$ & $7.5\times10^{-16}$ & 1\\
+uniform & $v\ [1,2]$ & $128\times64$ & 0 & $[0.11,\,1.0]$ & $6.3\times10^{-16}$ & 1\\
+stripe & $u\ [2,1]$ & $368\times104$ & 56 & $[0.020,\,1.07]$ & $1.3\times10^{-15}$ & 1$^{\dagger}$\\
+stripe & $v\ [1,2]$ & $336\times112$ & 72 & $[0.082,\,1.10]$ & $8.0\times10^{-16}$ & 1$^{\dagger}$\\
+square & $u\ [2,1]$ & $225\times76$ & 27 & $[5.8\times10^{-4},\,1.16]$ & $1.0\times10^{-15}$ & 1\\
+square & $v\ [1,2]$ & $225\times76$ & 27 & $[5.8\times10^{-4},\,1.16]$ & $1.2\times10^{-15}$ & 1\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{What the results mean}
+\begin{enumerate}
+  \item \textbf{Refinement does not destroy the square root.} The refined GD
+  Laplacian is SPD modulo constants and factors exactly as
+  $(EC)^{T}M_W(EC)$, to $10^{-15}$ on the stripe and the square. Refinement enters only through $C$ (the ghost rows) and
+  through $M_W$ (the warped metric); $E$ stays a $\pm1$ difference on each
+  level.
+  \item \textbf{The pseudo-gradient has the continuum kernel.} $\ker(RG)=\ker A$
+  is the constants, so there is no discrete gradient-free mode other than the
+  physical one, on any of the meshes. On refined meshes $G$ itself also has
+  components on massless derivative splines; they are invisible on the active
+  region and drop out once $R$ is applied.
+  \item \textbf{The construction is the MAC one.} On the uniform mesh $E$ is
+  exactly MAC's centre and corner differences, and $M_W$ replaces MAC's
+  $h^2 I$ by B-spline mass matrices. Refinement changes the mass and the
+  constraints, not the differences.
+  \item \textbf{The Stokes divergence is a separate object.} $B$ supplies the
+  $x$-route of the square root only when $\diver\Vh\subset\Qh$. After
+  refinement it is a lower bound, and what it must deliver instead is a
+  uniform inf--sup constant, which it does.
+  \item \textbf{Conditioning.} On $(\ker M_W)^{\perp}$ the smallest eigenvalue
+  of $M_W$ measures how well conditioned the factorization is. It drops from
+  $0.11$ (uniform) to $0.02$--$0.08$ on the stripe and to $5.8\times10^{-4}$ on
+  the square: derivative splines that are only partly active, clipped by the
+  zigzag strip or the corner, carry very little mass. This does not affect the
+  exactness of the factorization or of the noise, only how strongly those
+  directions are weighted.
+  \item \textbf{Fluctuation--dissipation balance holds on refined meshes.}
+  Both noise operators reproduce $A$ to round-off on the stripe and the
+  square, the sampled covariance matches to sampling error, and
+  Crank--Nicolson keeps the equilibrium covariance $M^{-1}$ exact for every
+  $\Delta t$ tested.
+\end{enumerate}
+
+\paragraph{Open.}
+\begin{itemize}
+  \item identify the massless directions individually (inactive splines
+  versus combinations that cancel on the active points), and prune them from
+  $W$;
+  \item compare the $x$-route $E_x C$ with $M_p^{-1}B_x$ on the refined meshes,
+  to localize where $\diver\Vh\subset\Qh$ fails;
+  \item a conforming $W$ (constraints commuting with $E$), if a continuous
+  vector field is wanted for the pseudo-gradient;
+  \item the stripe side data under \texttt{warp.py} elements (set A), which the
+  script does not handle yet.
+\end{itemize}
+
+\sloppy
+\paragraph{Reproducing.}
+\texttt{python docs/pseudo\_div\_exact.py <repo> N rtype rname ...}; the
+uniform splits are in \texttt{velocity\_laplace\_split.py}, the pressure side in
+\texttt{pseudo\_divergence.py} and \texttt{div\_grad\_vs\_laplace.py}, and the
+inf--sup constants in \texttt{schur\_null.py}.
+
+\end{document}

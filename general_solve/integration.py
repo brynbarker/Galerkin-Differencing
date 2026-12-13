@@ -86,6 +86,11 @@ class Integrator:
 
 		[p,w] = np.polynomial.legendre.leggauss(qpn)
 		tri_qpn = min(self.qpn-1,6)
+		if tri_qpn == 3:
+			# the degree-3 rule (Strang-Fix, 4 points) has a negative centroid
+			# weight (-0.5625), so element stiffness matrices need not be
+			# semidefinite; the 6-point degree-4 rule has positive weights
+			tri_qpn = 4
 		tri_w, tri_p = bary_quad(tri_qpn) # returns (weights, [alphas, betas])
 		self.points = [p,tri_p]
 		self.weights = [w,tri_w]

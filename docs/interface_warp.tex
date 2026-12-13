@@ -1,0 +1,741 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,enumitem}
+\newtheorem{proposition}{Proposition}
+\newcommand{\Sp}{\mathcal{S}}
+\newcommand{\R}{\mathbb{R}}
+
+\title{Continuous and consistent coarse spaces at zigzag refinement interfaces:\\
+strip shear maps, global coarse knot maps, and the divergence operator}
+\author{Implementation notes, \texttt{general\_solve} (branch \texttt{bspline})}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Setting}
+
+Two periodic patches cover $[0,1]^2$: a coarse patch with spacing $H=1/N$ and a
+fine patch with spacing $h=H/2$. Each carries tensor-product B-spline
+(Galerkin-differencing) shape functions of orders $(p_x,p_y)$ with knots at the
+dof positions. The three data types are
+\begin{itemize}[nosep]
+  \item \texttt{xside}: $x$ at nodes and $y$ cell-centred,
+  \item \texttt{yside}: the same with $x$ and $y$ swapped,
+  \item \texttt{cell}: cell-centred in both directions.
+\end{itemize}
+Across an interface the two traces nest only in some directions: for example,
+\texttt{xside} across $y=\text{const}$. Elsewhere the coarse patch uses a
+\emph{zigzag strip} of trapezoids and triangles. For \texttt{xside} and a
+vertical interface the strip is one fine cell wide. For \texttt{cell} data it
+lies between $h$ and $3h/2$ beyond the technical interface. The fine squares
+start where the strip ends. The goals are:
+\begin{enumerate}[nosep]
+  \item the shape functions are exactly continuous across every interface;
+  \item the convergence order is set by the lowest $p$. The order sets are
+  \begin{itemize}[nosep]
+    \item set A: \texttt{xside} $[3,2]$, \texttt{yside} $[2,3]$, \texttt{cell} $[2,2]$;
+    \item set B: \texttt{xside} $[2,1]$, \texttt{yside} $[1,2]$, \texttt{cell} $[1,1]$.
+  \end{itemize}
+\end{enumerate}
+B-splines are used throughout (\texttt{LAG = False}); Lagrange stencils cannot
+give the required continuity.
+
+\section{Interface constraint}
+
+The ghost values of the fine patch are fixed on the line $\Gamma'$ where support
+switches from coarse to fine shape functions. For a zigzag strip, $\Gamma'$ is
+the boundary between the strip and the fine squares. In a nested direction there
+is no strip and $\Gamma'$ is the technical interface.
+\begin{itemize}[nosep]
+  \item \textbf{Ghosts.} A ghost is a fine dof whose support does not lie
+  entirely on active fine squares.
+  \item \textbf{Matching.} On $\Gamma'$ the constraint matches the trace and the
+  one-sided normal derivatives of order $k<K$, by least squares over quadrature
+  points on $\Gamma'$. Here $K=p_n$ if $\Gamma'$ passes through fine dofs and
+  $K=p_n+1$ otherwise, where $p_n$ is the order normal to $\Gamma'$.
+  \item \textbf{Why derivatives too.} A line crosses $K$ layers of ghosts, so the
+  trace alone does not fix them. With traces only, the fine solution flattened
+  next to $\Gamma'$ (order $\approx 0.9$) and stopped reproducing constants.
+\end{itemize}
+Continuity holds exactly as soon as the coarse trace on $\Gamma'$ lies in the
+fine trace space. Sections~\ref{sec:shear} and~\ref{sec:spread} make that true.
+
+\section{Strip shear maps}\label{sec:shear}
+
+The dissertation's $G_k$ stretch maps put the coarse knots of the strip at the
+centres of the triangle bases. On $\Gamma'$ those are fine-cell midpoints, not
+fine knots, so the coarse trace does not nest. They also do not reproduce linears
+along $\Gamma'$: at $N=8$ the error is up to $H/15$.
+
+They are replaced by affine shear maps (\texttt{SIDE\_SHEAR}, \texttt{CELL\_SHEAR}
+in \texttt{integration\_mappings.py}). Write $X,Y$ for coordinates in units of
+$H$ and $x_c$ for the coarse edge of the strip. For a vertical strip
+(map types 0 and 2) the input maps are as follows.
+\begin{align*}
+\text{side:}\quad & \xi = X, && \eta = Y - S_{\text{strip}}(x),
+  && S_{\text{strip}}(x) = \frac{|x-x_c|}{2H},\\
+\text{cell:}\quad & \xi_{\text{loc}} = 2X_{\text{loc}}, && \eta = Y - \tfrac12\,\xi_{\text{loc}} .
+\end{align*}
+For example, the side trapezoid of map type 0 is
+$P(\nu,\rho)=(\nu/2,\ \rho(1-\nu/2))$, and the side triangle is
+$P(\alpha,\beta)=((\alpha+\beta)/2,\ -\alpha/2)$, which uses the stencil one row
+lower. Horizontal strips are the same with $x$ and $y$ swapped.
+
+These maps have three properties.
+\begin{itemize}[nosep]
+  \item They are affine and agree with the unwarped coarse squares on the strip's
+  coarse edge.
+  \item At the fine edge the shift is $H/4$, so the coarse knots land on fine dofs.
+  \item The knot lines $\eta\in\mathbb{Z}$ are exactly the slanted edges of the
+  trapezoids and triangles.
+\end{itemize}
+With these maps every stripe zigzag mesh is continuous. Jumps are at the
+finite-difference noise level, $\sim10^{-7}$.
+
+\section{Strip-only warps lose consistency}
+
+The shear makes the space continuous, but convergence stayed low whenever
+$p_n\ge 2$: ratios of $3.87,\,3.36$ for \texttt{xside} $[2,1]$ and
+$2.56,\,2.40$ for $[3,2]$.
+
+\begin{proposition}
+Let the coarse squares be unwarped, and let the input be warped only inside the
+strip, as $\eta = Y - s(X)$ with $s\neq0$. If $p_n\ge2$, the coarse space does
+not reproduce $y$ on the strip.
+\end{proposition}
+\begin{proof}[Sketch]
+Write $y/H=\sum_{r,s} c_{rs}\,B_r(\xi)B_s(\eta)$.
+\begin{itemize}[nosep]
+  \item On the unwarped squares, reproducing $y$ forces $c_{rs}=s$.
+  \item On the strip, $Y=\eta+s(X)$, so it requires $c_{rs}=s+\sigma_r$, where
+  $s(X)=\sum_r\sigma_rB_r(X)$ and $\sigma_r$ is not constant in $r$.
+  \item Every coarse column $r$ whose support meets the strip, except the last
+  one, also meets the squares. When $p_n\ge2$ there are at least two such
+  columns, so the two requirements conflict.
+\end{itemize}
+When $p_n=1$ only the column at the strip edge is shared, and there
+$\sigma_r=0$. This is why \texttt{cell} $[1,1]$ already converged.
+\end{proof}
+
+A local $L^2$ fit with coarse functions only, on $x\in[0,0.27)$ for
+\texttt{xside} $[2,1]$, confirms this. Each value is the ratio of errors between
+successive mesh halvings:
+\begin{itemize}[nosep]
+  \item squares only: $4.14,\ 4.02,\ 4.00$;
+  \item with the shear strip: $4.11,\ 3.75,\ 3.48$;
+  \item with the $G_k$ strip: $3.66,\ 3.32,\ 3.12$.
+\end{itemize}
+Changing the constraint (the number of derivative rows $K$) had no effect.
+
+\section{The spread-out coarse map}\label{sec:spread}
+
+The warp is made a single map for the whole coarse patch, and it is written
+isoparametrically. Let $n$ be the axis normal to the strips, $t$ the other axis,
+and $c$ a parameter along $n$ (physical units). Then
+\begin{equation}\label{eq:map}
+x_n = c + H\,D(c),\qquad \xi_n = c/H,\qquad \xi_t = x_t/H - S(c),
+\end{equation}
+where $D,S\in\Sp_{p_n}$ belong to the coarse B-spline space in the normal
+direction (same basis and knots). On every strip cell, $D$ and $S$ must equal
+the strip maps:
+\begin{itemize}[nosep]
+  \item side data: $D=0$ and $S=S_{\text{strip}}$;
+  \item cell data: $D=-(c-x_c)/(2H)$ and $S=(c-x_c)/(2H)$, which gives the
+  $2{:}1$ compression in the normal direction.
+\end{itemize}
+These are linear on a knot span, so the constraints can be met. Monotonicity,
+$1+H D'>0$, is checked.
+
+\begin{proposition}
+With \eqref{eq:map}, the coarse space contains $1$, $x$ and $y$, provided
+$p_t\ge1$.
+\end{proposition}
+\begin{proof}
+The constant $1$ is the partition of unity. Next, $x_n/H=\xi_n+D(c)$; both terms
+lie in $\Sp_{p_n}\otimes1$, since $\xi_n$ is reproduced and $D\in\Sp_{p_n}$.
+Finally, $x_t/H=\xi_t+S(c)$, where $\xi_t\in1\otimes\Sp_{p_t}$ and
+$S\in\Sp_{p_n}\otimes1$.
+\end{proof}
+
+All coarse elements, strip and square alike, are evaluated through the same
+map, so the space is continuous and the strip elements are unchanged.
+
+\paragraph{Choosing $D$ and $S$ away from the strips.}
+The strip conditions are imposed at sample points, $A\,d=b$. Two choices are
+implemented (\texttt{warp.MODE}).
+\begin{itemize}
+  \item \texttt{'local'}: the minimum-norm $d$. Here $D,S$ vanish more than $p_n$
+  cells from a strip. However $H S$ then has $p$-th derivative
+  $O(H^{1-p})$. Products such as $x\,y$ contain the term $x\,S(x)$, which is
+  not in $\Sp_{p_n}$, so they carry an $O(H^2)$ pointwise error in a band of
+  width $O(H)$. That gives an $L^2$ error of $O(H^{5/2})$ (ratio $5.66$): enough
+  for set B but not for set A.
+  \item \texttt{'smooth'} (default): among solutions of $A\,d=b$, minimize
+  $\sum_{\text{spans}}\big(D^{(p)}\big)^2+\big(S^{(p)}\big)^2$. This uses the
+  null space of $A$ and a reduced least-squares solve. As $H\to0$ the map tends
+  to a fixed smooth deformation of the coarse region. For the vertical stripe
+  with $p=2$, $HS$ tends to the Hermite cubic through the strip slopes
+  $\pm\tfrac12$. That cubic is a parabola with maximum shift $1/16$ (measured:
+  $0.0625$), and the resulting order is $O(H^{p+1})$.
+\end{itemize}
+
+\paragraph{Warped squares.}
+A coarse square where $D$ or $S$ is nonzero stores its local polynomials on each
+knot span, together with every coarse dof whose function is nonzero on it. Its
+knot lines, $c=\text{knot}$ and $\xi_t\in\mathbb{Z}$, are no longer its edges.
+Its quadrature is built as follows.
+\begin{itemize}[nosep]
+  \item Use $(u,v)$, with $u=\xi_n$ local and $v$ the local tangential
+  coordinate.
+  \item Split in $u$ at the knots and where the curves $v=k+s(u)$ cross the
+  edges of the quadrant.
+  \item Split in $v$ along those curves.
+  \item On each piece, use Gauss points mapped affinely in $v$; the integrand is
+  then polynomial.
+\end{itemize}
+With $\nu_n=u+d(u)$, $d(u)=D(c)$ and $s(u)=S(c)$:
+\[
+dA = H^2\,(1+d'(u))\,du\,dv,\qquad
+H\,\partial_n\phi = \frac{\phi_{\xi_n}-s'(u)\,\phi_{\xi_t}}{1+d'(u)},\qquad
+H\,\partial_t\phi=\phi_{\xi_t}.
+\]
+To evaluate at a point, $u$ is found from $\nu_n$ by Newton's method.
+
+\paragraph{Scope.}
+The map is built only when the strips run the whole period (stripes), and only
+for side data (Section~\ref{sec:dispatch}). With square refinement, a shift
+that depends on the normal coordinate alone also moves the coarse squares above
+and below the fine square, where the coarse trace nested without any strip. At a
+corner, $S$ along $y=0.75$ would have to be linear on one half of a knot span and
+constant on the other half, which no spline in $c$ alone can do.
+Section~\ref{sec:shift2d} removes this restriction with a shift that depends on
+both coordinates.
+
+\section{Square refinement: a two-dimensional knot shift}\label{sec:shift2d}
+
+This section covers side data (\texttt{xside}, \texttt{yside}) whose strips all
+have the same normal axis, on square refinement. It is implemented in
+\texttt{warp2d.py} (\texttt{Shift2D}, \texttt{build\_shift},
+\texttt{apply\_shift}).
+
+\paragraph{Why the corner is not an obstruction.}
+The conflict in the Scope paragraph above came from two self-imposed limits:
+the shift depended on the normal coordinate only, and inside the corner
+half-trapezoid it had to equal the strip shear, which vanishes on the strip's
+coarse side. Nesting only asks for $S=\pm\frac14$ along the boundary of the fine
+square. For \texttt{xside} the $y$-knots sit at $(j+\frac12)H$, so a horizontal
+fine edge such as $y=0.25$ lies inside a knot span in $v$, and $S$ may vary in
+$v$ there. A shift that depends on both coordinates can therefore be constant
+along the whole boundary of the fine square, corners included.
+
+\paragraph{The map.}
+Let $u=(u_x,u_y)$ be the coarse parameter in units of $H$, with knots at
+$k_0+\mathbb{Z}$. Let $n$ be the normal axis of the strips and $t$ the
+tangential (shift) axis: $t=y$ for \texttt{xside}, $t=x$ for \texttt{yside}.
+Then
+\begin{equation}\label{eq:shift2d}
+X_n = H\,u_n,\qquad X_t = H\big(u_t + S(u_n,u_t)\big),\qquad
+S(u) = s_0\,a(u_n)\,b(u_t),
+\end{equation}
+and the coarse shape functions are
+$\phi_d(u)=B_{p_x}(u_x-u_{d,x})\,B_{p_y}(u_y-u_{d,y})$.
+\begin{itemize}[nosep]
+  \item $s_0=\pm\frac14$ is the tangential input shift that the strip shear
+  maps of Section~\ref{sec:shear} produce on the strips' fine edge. It is
+  measured from the strip elements and rounded to a multiple of $\frac14$.
+  \item $a$ and $b$ are coarse splines of degree $p_n$ and $p_t$ on the coarse
+  knots. Let the \emph{frame} be the box spanned by the normal extent of the
+  strips' fine edges and the tangential extent of the strips. A basis function
+  whose support meets the frame (in its own direction) gets coefficient $1$.
+  Every other basis function gets $\sigma(1-g/R)$, where $g$ is the gap between
+  its support and the frame, $R=\texttt{RAMP}=0.15$ is a fixed physical width,
+  and $\sigma(t)=t^3(10-15t+6t^2)$ is the quintic smoothstep, clipped to $[0,1]$.
+\end{itemize}
+By the partition of unity, $a=1$ on every knot span that meets the frame, and
+likewise $b$. So $S=s_0$ in a neighbourhood of the whole frame:
+\begin{itemize}[nosep]
+  \item along the strips' fine edges the coarse knots are translated by $H/4$
+  and land on fine knots, as in the stripe case;
+  \item along the unified edges, where coarse and fine nest without a strip, the
+  map is a pure translation along the edge, so the nesting is kept;
+  \item $S=0$ beyond a fixed distance from the fine square, which is what pins
+  the coarse grid in place. Nesting alone would also allow $S\equiv s_0$
+  everywhere, a rigid translation of the whole coarse grid.
+\end{itemize}
+
+\begin{proposition}
+With \eqref{eq:shift2d}, the coarse space contains $1$, $x$ and $y$, provided
+$p_x,p_y\ge1$.
+\end{proposition}
+\begin{proof}
+$X_n/H=u_n$ is reproduced. $X_t/H=u_t+s_0\,a(u_n)\,b(u_t)$, where $u_t$ is
+reproduced and $a\otimes b\in\Sp_{p_n}\otimes\Sp_{p_t}$.
+\end{proof}
+
+Because the width $R$ is fixed in physical units, the map tends to a fixed smooth
+deformation as $H\to0$, as in the \texttt{'smooth'} stripe mode.
+Invertibility needs $1+\partial_{u_t}S>0$. Since $|\partial_{u_t}S|\le
+\frac14\max|b'|\approx\frac14\cdot\frac{15}{8}\,\frac{H}{R}$, this is about
+$0.4$ at $N=8$ and decreases with $H$. The code does not check it.
+
+\paragraph{Warped elements.}
+Every coarse element on which $S$ can be nonzero is flagged (\texttt{el.warp2}),
+including the strip trapezoids and triangles. Their own shear maps are then
+unused, and they become quadrature pieces of the global map. Each flagged element
+\begin{itemize}[nosep]
+  \item gets as its dof list every coarse dof whose function is nonzero at one of
+  its quadrature points;
+  \item removes itself from the dofs it no longer uses. Without this they stay
+  active unknowns with no support (Section~\ref{sec:unused}).
+\end{itemize}
+
+\paragraph{Quadrature.}
+The knot lines are straight in $n$ ($X_n=H\cdot$knot) and curves in $t$
+($X_t=H(k+S(u_n,k))$). For each active subsection polygon $P$ of an element:
+\begin{enumerate}[nosep]
+  \item cut $P$ in $n$ at its vertices and at the knot lines $X_n=H\cdot$knot;
+  \item on each slab, cut again where a boundary of the section crosses a knot
+  curve (sign changes on a sample grid, then bisection);
+  \item on each piece, take Gauss points in $u_n$, and at each one split the
+  section in $u_t$ at the knots and take Gauss points in $u_t$.
+\end{enumerate}
+The integrand is then polynomial in $u_t$ and smooth in $u_n$ on every piece.
+With $D$ the normal shift ($D=0$ here, nonzero for the cell map below),
+\[
+dX_n\,dX_t = H^2\,(1+D'(u_n))\,(1+S_t)\,du_n\,du_t,
+\]
+\[
+H\,\partial_t\phi = \frac{\phi_{u_t}}{1+S_t},\qquad
+H\,\partial_n\phi = \frac{1}{1+D'}\Big(\phi_{u_n}-\frac{S_n}{1+S_t}\,\phi_{u_t}\Big).
+\]
+To evaluate at a physical point, $u$ is recovered by Newton's method, first
+$u_n$ and then $u_t$.
+
+\paragraph{Checks at $N=8$}
+(taken before the centring of Section~\ref{sec:centred}).
+The jumps of about $10^{-7}$ are the finite-difference offset of the test itself.
+
+\begin{center}\small
+\begin{tabular}{lccccc}
+\toprule
+case & warped & $\sum\phi=1$ & $x,y$ repr. & trace res. & max jump \\
+\midrule
+\texttt{xside} $[2,1]$ finecenter & 78 & $3\times10^{-15}$ & $3\times10^{-15}$ & $4\times10^{-15}$ & $6\times10^{-8}$ \\
+\texttt{yside} $[1,2]$ finecenter & & & & $4\times10^{-15}$ & $7\times10^{-8}$ \\
+\texttt{xside} $[2,1]$ coarsecenter & & & & $3\times10^{-15}$ & $1\times10^{-7}$ \\
+\texttt{cell} $[1,1]$ finecenter & 74 & $3\times10^{-15}$ & $3\times10^{-15}$ & $1\times10^{-11}$ & $7\times10^{-8}$ \\
+\texttt{cell} $[1,1]$ coarsecenter & & & & $2\times10^{-15}$ & $1\times10^{-7}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Periodic Poisson on square refinement (finecenter) then gave $L^2$ ratios of
+$4.06,\ 4.25$ ($N=8\to16\to32$) for both \texttt{xside} $[2,1]$ and
+\texttt{yside} $[1,2]$.
+
+\section{Centred quadratics and one shared cell-grid map}\label{sec:centred}
+
+\subsection{Spurious pressure modes}
+The degree-$p$ reference B-spline has support $[\ell,\ell+p+1]$ with
+$\ell=-\lfloor (p+1)/2\rfloor$. Odd degrees are centred on their dof; even
+degrees are half a cell off-centre. For Stokes with
+\[
+u\in\Sp(2,1)\ (\texttt{xside}),\qquad v\in\Sp(1,2)\ (\texttt{yside}),\qquad
+p\in\Sp(1,1)\ (\texttt{cell}),
+\]
+this gives the following knots in $x$, on a uniform grid:
+\begin{itemize}[nosep]
+  \item the \texttt{xside} dof at the face $x=iH$ has support $[-1,2]H$ relative
+  to the face, so its $x$-knots are faces and it is centred on a cell centre;
+  \item the pressure hats have their knots at cell centres $(i+\frac12)H$.
+\end{itemize}
+So $\partial_x u_h$ is piecewise linear with knots at the faces, while $Q_h$ is
+piecewise linear with knots at cell centres. They are offset by $H/2$ and
+$\nabla\!\cdot V_h\not\subset Q_h$. The pressure kernel of the divergence matrix
+$B$ was measured at $N=8$:
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+mesh & zero singular values of $B^T$ & small ones \\
+\midrule
+uniform & 4 (constant $+$ 3 spurious) & none \\
+stripe  & 2 & 2, at $4.8$--$5.9\times10^{-3}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+On the uniform mesh the right-hand side never excites the spurious modes, and
+Stokes still converged at second order. The interface breaks the symmetry. Two
+of the modes become small but nonzero, the constrained system's smallest nonzero
+singular value drops to about $2\times10^{-6}$ (relative), GMRES stalls, and the
+modes pollute the pressure (square, $N=8$: pressure $L^2$ error $0.14$ against
+$0.017$ uniform).
+
+\subsection{Centring (\texttt{globals.CENTERED})}
+With \texttt{CENTERED = True} (the default, set in \texttt{globals.init()}), an
+even-degree spline is centred on its dof, so its knots fall at the midpoints
+between dofs. This is implemented without new basis functions:
+\begin{itemize}[nosep]
+  \item \texttt{variable.geometric\_dofloc} maps \texttt{xside} with orders
+  $[\text{even},\text{odd}]$, and \texttt{yside} with $[\text{odd},\text{even}]$,
+  to the \texttt{cell} geometry. Every knot of such a component is then a cell
+  centre, the same knot grid as the pressure. The reference spline (support
+  $[-1,2]$ for $p=2$) attached to the cell-centre anchor half a cell before the
+  face is exactly the spline centred on the face.
+  \item \texttt{variable.dof\_offset} gives the true dof position relative to its
+  anchor: $(h/2,0)$ for \texttt{xside} and $(0,h/2)$ for \texttt{yside}.
+  \item The velocity component is built entirely on the cell geometry, with the
+  same elements, zigzag strips, constraints and coarse map as the pressure. Only
+  the orders differ.
+\end{itemize}
+On a uniform grid, $\partial_x$ maps the degree-2 spline space with cell-centre
+knots onto the degree-1 space with the same knots. In $y$, $u_h$ and $q_h$ are
+both degree 1 with cell-centre knots. So $\partial_x u_h\in Q_h$, and likewise
+$\partial_y v_h\in Q_h$, giving $\nabla\!\cdot V_h\subset Q_h$. The measured
+pressure kernel is now just the constant, and uniform Stokes still converges at
+second order (table in Section~\ref{sec:results}).
+
+The rule covers set B only. Set A (\texttt{xside} $[3,2]$, \texttt{cell}
+$[2,2]$) has odd degree normal to the face, so it keeps the \texttt{xside}
+geometry and its own knot grid.
+
+\subsection{The separable cell-grid map}
+At first each variable fitted its own coarse warp. After centring, the stripe
+still had one nearly invisible pressure mode, and the constant pressure was no
+longer exactly in the kernel. In addition, the $2{:}1$ normal compression of the
+cell strip maps has a kink that a $C^1$ quadratic cannot follow, so
+\texttt{xside} $[2,1]$ jumped by about $0.3$ at the strip. Every variable on the
+cell geometry (the pressure, the centred set B velocities, \texttt{cell}
+$[2,2]$) therefore now uses one map from \texttt{warp2d.build\_shift}, on
+stripes and squares alike:
+\begin{equation}\label{eq:cellmap}
+X = H\big(u+\tfrac14\,a(u)\big),\qquad Y = H\big(v+\tfrac14\,b(v)\big).
+\end{equation}
+\begin{itemize}[nosep]
+  \item \textbf{Separable.} $X$ depends on $u$ only and $Y$ on $v$ only, so
+  the knot lines are straight in both directions. The divergence overlay needs
+  this (Section~\ref{sec:div}). The first cell shift,
+  $Y=H(v+\frac14a(u)b(v))$, was replaced for that reason.
+  \item \textbf{One degree for all variables.} $a$ and $b$ are always built as
+  quadratic, $C^1$ splines (\texttt{MAP\_DEGREE = 2}) on the cell knots,
+  whatever the variable's orders. The pressure and both velocity components
+  therefore get the identical map, and quadratic shape functions get a $C^1$
+  map.
+  \item \textbf{The strip elements} become quadrature pieces of this map. Their
+  own $2{:}1$ compression and shear maps are unused.
+\end{itemize}
+
+\paragraph{The factors $a$ and $b$} (\texttt{Shift2D.\_cell\_factor}).
+Take the axis $x$ and factor $a$; the axis $y$ and factor $b$ are the same.
+\begin{itemize}
+  \item \textbf{No interface normal to the axis} (for example $b$ on a vertical
+  stripe): $a\equiv1$. This translates the coarse cell-centre knots
+  $(j+\frac12)H$ to $(j+\frac34)H$, which are fine knots, so the coarse trace
+  nests along the interface.
+  \item \textbf{Otherwise}, each fine edge $e$ (the normal extent of the strips'
+  fine edges) is a quarter cell off a coarse knot (this is asserted). It gets its
+  own value
+  \[
+  v_e = 4\,\mathrm{wrap}\!\big(e/H-k_0\big)\in\{+1,-1\},
+  \]
+  the sign that moves the nearest coarse knot $u_e=e/H-v_e/4$ onto $e$. The
+  coefficients are:
+  \begin{itemize}[nosep]
+    \item basis functions whose support meets an edge get that edge's $v_e$;
+    \item those under the fine patch (no coarse elements there), or meeting both
+    edges when the fine region is narrow, get the linear interpolant of
+    $v_{e_0},v_{e_1}$ at their centre;
+    \item the rest get $v_e\,\sigma(1-g/R)$, with $e$ the nearest edge and $g$ the
+    gap.
+  \end{itemize}
+  A final minimum-norm correction of the coefficients enforces $a(u_e)=v_e$
+  exactly at both edges. This matters at $N=8$, where the fine region is only
+  $2.5$ coarse cells wide.
+\end{itemize}
+
+\paragraph{Why each edge gets its own sign.}
+The first version used $+\frac14$ around the whole fine region. That puts the
+left fine edge of a vertical stripe on a coarse knot, but not the right one.
+On the right, a column of coarse pressure hats then reached into the coarse
+region over only half a cell. The divergence barely controlled those dofs: the
+weakest pressure mode was a sign-alternating coarse column at $x=0.5625$, and
+the pressure picked up a checkerboard on the fine patch (ratio $2.48$). With
+per-edge signs both edges sit on coarse knots.
+
+\paragraph{Consequences.}
+\begin{itemize}[nosep]
+  \item \textbf{Continuity.} On the vertical stripe at $N=8$, \texttt{cell}
+  $[1,1]$, \texttt{xside} $[2,1]$ and \texttt{yside} $[1,2]$ have no jumps above
+  $10^{-5}$, and their trace residuals are about $3\times10^{-15}$.
+  \item \textbf{Linear reproduction.} $X/H=u+\frac14a(u)$ with $a$ quadratic.
+  For a variable of degree 1 in $x$ (pressure, $v$), $x$ is no longer reproduced
+  exactly where $a$ ramps. The map is smooth and independent of $H$, so the
+  error should still be $O(H^2)$, but the Poisson rates on this geometry have not
+  been rerun.
+  \item \textbf{Cost.} On a stripe, $b\equiv1$ makes every coarse element warped,
+  so mesh building and the divergence assembly are slower.
+\end{itemize}
+
+\section{Which map each variable gets}\label{sec:dispatch}
+
+The map is chosen in \texttt{Patch} setup (\texttt{patch.py}), on the coarse
+patch (level 0) only, from the variable's \emph{geometric} location (after
+\texttt{geometric\_dofloc}). The fine patch is never warped.
+
+\begin{center}
+\begin{tabular}{p{0.36\textwidth}p{0.26\textwidth}p{0.28\textwidth}}
+\toprule
+geometry & stripe & square \\
+\midrule
+\texttt{xside}/\texttt{yside} (not centred, e.g.\ set A $[3,2]$) &
+\texttt{warp.py} spread map \eqref{eq:map}, \texttt{'smooth'} &
+\texttt{warp2d} side shift \eqref{eq:shift2d} \\
+\texttt{cell} (pressure, centred set B velocity, \texttt{cell} $[2,2]$) &
+\texttt{warp2d} cell map \eqref{eq:cellmap}, $b\equiv1$ &
+\texttt{warp2d} cell map \eqref{eq:cellmap} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\texttt{warp.build\_warp} is tried only for side geometry. It returns
+\texttt{None} on square refinement, and the patch then falls back to
+\texttt{warp2d.build\_shift}. Its cell-data branch ($D$ the $2{:}1$ compression)
+is no longer reached. \texttt{warp.FIT\_DEGREE} (default \texttt{None}: the
+variable's own normal order) sets the degree of $D$ and $S$ in the stripe map.
+
+\section{The divergence operator}\label{sec:div}
+
+\texttt{divergence.assemble(pressure, u, v)} returns the sparse matrix
+$[D_x\ D_y]$ with
+\[
+(D_x)_{ij}=\int_\Omega q_i\,\partial_x\phi^u_j,\qquad
+(D_y)_{ij}=\int_\Omega q_i\,\partial_y\phi^v_j .
+\]
+Rows are pressure dofs and columns are the $u$ dofs followed by the $v$ dofs, in
+the constraint operator's global numbering ($\texttt{dof.ID}+\text{level}\cdot
+|\text{patch-0 dofs}|$). It replaces the earlier assembly, which aligned the
+pressure and velocity elements through a lookup table (\texttt{quad\_maps}) and a
+$\pm h/2$ element search. That approach cannot handle warped elements or zigzag
+strips.
+
+\paragraph{Overlay.}
+The active integration subsections of each variable (\texttt{warp2d.\_polys})
+cover $\Omega$ once. The pressure and velocity subsections nest: at $N=8$ on the
+square mesh, $316$ overlapping pairs were identical, $120$ had one inside the
+other, and none overlapped partially. The integral is therefore the sum over
+overlapping pairs $(P,U)$ of the integral over $R=P\cap U$, computed by convex
+polygon clipping (Sutherland--Hodgman). Clipping also covers a partial overlap,
+should one occur. Candidate pairs are found by bucketing the velocity
+subsections on a grid of the finest spacing.
+
+\paragraph{Shape functions through the global map.}
+\texttt{KnotMap} evaluates every patch's shape functions through that patch's
+single global map. The map is one of three kinds:
+\begin{itemize}[nosep]
+  \item \texttt{'id'}: the plain grid, $A=X/H$;
+  \item \texttt{'warp'}: the stripe map \eqref{eq:map}, with $c$ from
+  $c+HD(c)=X_n$ by Newton's method;
+  \item \texttt{'shift'}: the map \eqref{eq:shift2d} or \eqref{eq:cellmap},
+  through \texttt{Shift2D.param}.
+\end{itemize}
+It returns the shape-function arguments $A$ and the Jacobian
+$J=\partial A/\partial X$. For the \texttt{'shift'} kind,
+\[
+J_{nn}=\frac{1}{H(1+D')},\qquad J_{tt}=\frac{1}{H(1+S_t)},\qquad
+J_{tn}=-\frac{S_n}{H(1+S_t)(1+D')},\qquad J_{nt}=0,
+\]
+and for the \texttt{'warp'} kind $J_{nn}=1/(H(1+HD'(c)))$,
+$J_{tn}=-S'(c)/(1+HD'(c))$ and $J_{tt}=1/H$, where $D'$ and $S'$ are evaluated
+by finite differences. Physical gradients are $\nabla\phi=(\nabla_A\phi)\,J$.
+
+\paragraph{Quadrature on $R$} (\texttt{region\_quadrature}).
+Each map's knot lines are straight along its axis $n$ and graphs over $n$ along
+the other axis. A direction $n$ is chosen in which both the pressure map and
+the velocity map are straight (\texttt{\_choose\_n}). The separable cell map is
+straight in both directions, which is why it had to be separable. Then:
+\begin{enumerate}[nosep]
+  \item cut $R$ in $n$ at its vertices and at the straight knot lines of both
+  maps;
+  \item on each slab, cut again wherever the order of the knot curves and the
+  boundary of $R$ changes (a signature of their sorted positions, located by
+  bisection). This catches a knot curve crossing $R$'s boundary or crossing the
+  other map's knot curves;
+  \item at each Gauss point in $n$, split the section at every knot curve of
+  both maps and take Gauss points in $t$.
+\end{enumerate}
+The integrand $q\,\partial\phi$ is smooth on every piece. The number of Gauss
+points per direction defaults to $\max(\text{orders})+2$.
+
+\paragraph{Checks.}
+\begin{itemize}[nosep]
+  \item The overlay covers area $1$ to $10^{-10}$ (asserted).
+  \item \texttt{check\_maps}: \texttt{KnotMap} values agree with
+  \texttt{Integrator.element\_phi\_at} on every element of every patch to about
+  $10^{-15}$.
+  \item $\int\nabla\!\cdot u_h=0$ for continuous periodic $u_h$ (the constant
+  pressure row): $4\times10^{-16}$ on the uniform mesh, $10^{-13}$ on the square
+  mesh, and $1.6\times10^{-10}$ on the stripe (from the finite-difference
+  derivatives of the stripe map). After the unused-dof fix it is
+  $3.5\times10^{-9}$ on the stripe with the cell map.
+\end{itemize}
+
+\paragraph{Sign.}
+The weak form has $-(p,\nabla\!\cdot v)$, so with the $D^Tp$ block as assembled
+the solver returns $-p$. Errors are measured against $-p$, and the code's sign is
+left as is.
+
+\section{Unused coarse dofs}\label{sec:unused}
+
+Warping gives a coarse element a new dof list containing only the dofs that are
+nonzero on it. Coarse dofs under the fine patch can then lose every element.
+Two bugs left such dofs as free unknowns with no equation; for Stokes each one is
+an exact null pressure mode. At $N=8$ on the stripe there were 8 of them, all
+coarse pressure dofs at $x=0.4375$, giving 9 null modes in total.
+\begin{itemize}[nosep]
+  \item \texttt{warp.apply\_warp} and \texttt{warp2d.apply\_shift}: a dof that an
+  element drops now removes that element from its own element list.
+  \item \texttt{ConstraintOperator.\_drop\_unused} (\texttt{constraints.py}),
+  called before the constraint matrix is built: a dof that no element uses,
+  directly or through a periodic image, is pinned to $0$, together with its
+  constraint columns. A reference from an unused periodic image of the dof
+  itself does not count.
+\end{itemize}
+After both fixes, the pressure kernel on the stripe at $N=8$ is just the
+constant. Its smallest nonzero singular value rose from $1.1\times10^{-4}$ to
+$5.3\times10^{-3}$, and to $2.2\times10^{-2}$ after the per-edge signs. That is
+comparable to a uniform mesh at the fine spacing ($0.02$). The pinned dofs at
+$N=8$ on the vertical stripe:
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+ & coarse true / ghost / unused & fine true / ghost \\
+\midrule
+$p$ & 48 / 4 / 12 & 64 / 32 \\
+$u$ & 56 / 2 / 6 & 48 / 64 \\
+$v$ & 48 / 6 / 10 & 64 / 32 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Results}\label{sec:results}
+
+\subsection{Poisson}
+The tests below use periodic Poisson with
+$u=\sum_{z\in\{x,y\}}\big(\sin2\pi z+\cos2\pi z\big)$, zigzag stripes, and the
+\texttt{'smooth'} map. Each entry is the ratio of $L^2$ errors between
+successive $N$. All cases are continuous, with jumps $<10^{-6}$ at random
+coefficients, and reproduce constants to $10^{-14}$.
+
+\textbf{This table predates Section~\ref{sec:centred}.} The set B
+\texttt{xside}/\texttt{yside} rows and both \texttt{cell} rows now go through the
+cell map \eqref{eq:cellmap} and need rerunning. The set A
+\texttt{xside}/\texttt{yside} $[3,2]$ rows still use the stripe map and are
+current.
+
+\begin{center}
+\begin{tabular}{lllccc}
+\toprule
+set & data & refinement & before & $N\!:\,8\to16$ & $16\to32$ \\
+\midrule
+B & \texttt{xside} $[2,1]$ & vertfinecenter & $3.87,\ 3.36$ & $4.44$ & $4.24$ \\
+B & \texttt{yside} $[1,2]$ & horzfinecenter & $3.87,\ 3.36$ & $4.44$ & $4.24$ \\
+B & \texttt{cell} $[1,1]$ & vertfinecenter, horzcoarsecenter & $4.36,\ 4.20$ & $4.36$ & $4.20$ \\
+A & \texttt{xside} $[3,2]$ & vertfinecenter & $2.56,\ 2.40$ & $10.22$ & $8.69$ \\
+A & \texttt{yside} $[2,3]$ & horzfinecenter & $2.56,\ 2.40$ & $10.22$ & $8.69$ \\
+A & \texttt{cell} $[2,2]$ & vertfinecenter, horzcoarsecenter & $5.54,\ 2.17$ & \multicolumn{2}{c}{not run ($N=16,32,64$)} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+For comparison, \texttt{'local'} mode gives $4.51,\ 4.27$ on set B and
+$6.96,\ 6.35$ on \texttt{xside} $[3,2]$. On square refinement (2D shift, also
+before centring), side data gives $4.06,\ 4.25$.
+
+\subsection{Stokes (set B)}
+The exact solution is the periodic, divergence-free
+$u=(\sin2\pi x\cos2\pi y,\ -\cos2\pi x\sin2\pi y)$ with $p=\sin2\pi x\sin2\pi y$.
+
+\begin{center}
+\begin{tabular}{llcccc}
+\toprule
+mesh & $N$ & velocity $L^2$ & ratio & pressure $L^2$ & ratio \\
+\midrule
+uniform & 8  & $2.54\times10^{-2}$ & & $1.75\times10^{-2}$ & \\
+        & 16 & $6.16\times10^{-3}$ & $4.12$ & $4.14\times10^{-3}$ & $4.22$ \\
+        & 32 & $1.53\times10^{-3}$ & $4.03$ & $1.02\times10^{-3}$ & $4.06$ \\
+\midrule
+vertfinecenter stripe & 8  & $2.48\times10^{-2}$ & & $1.01\times10^{-1}$ & \\
+                      & 16 & $5.42\times10^{-3}$ & $4.58$ & $4.00\times10^{-2}$ & $2.53$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The uniform rows hold both before and after centring. The stripe rows use
+everything in this document: centring, the shared cell map with per-edge signs,
+and the unused-dof fix.
+
+The stripe pressure error is concentrated on the fine patch. It alternates in
+sign row by row in $y$ with amplitude up to about $0.5$; in the coarse region it
+is smooth, about $0.05$. Plugging the $L^2$ projection of the exact solution into
+the system gives a smooth, ordinary coarse-grid residual, largest far from the
+interface, so nothing at the interface is inconsistent. The error
+$p_h-\Pi p$ is about $3\times$ more weakly controlled by the divergence than
+typical pressure modes ($0.034$ against $0.11$ on the uniform mesh). On the
+uniform mesh $p_h$ equals the projection to $10^{-7}$ (superconvergence), and the
+refinement breaks that.
+
+\section{Open issues}
+\begin{itemize}
+  \item \textbf{Stokes pressure on refined meshes.} The pressure is about first
+  order on the stripe. For $u\in\Sp(2,1)$, $v\in\Sp(1,2)$, $p\in\Sp(1,1)$, the
+  standard estimate bounds the pressure $L^2$ error by the velocity's $H^1$ error.
+  That is only first order, because each velocity component is linear in one
+  direction. If so, the second order seen on uniform meshes is superconvergence,
+  and first order on refined meshes is what theory predicts. The row-by-row
+  oscillation on the fine patch nonetheless looks worse than a smooth first-order
+  error. The $N=32$ stripe run would show which.
+  \item \textbf{Not yet rerun with the current maps:} Poisson set B on the cell
+  map, \texttt{cell} $[2,2]$ stripe ($N=16,32,64$), square-refinement Stokes,
+  \texttt{cell} $[1,1]$ Poisson on squares.
+  \item \textbf{\texttt{cell} $[2,2]$ at $N=8$.} With the old stripe map the
+  coarse region between the strips was too narrow for one quadratic spline to
+  match both strips (residual $3\times10^{-2}$). The cell map interpolates under
+  the fine patch instead, so this needs rechecking.
+  \item \textbf{Set A Stokes.} Centring covers only even degree normal to the
+  face. \texttt{xside} $[3,2]$ with \texttt{cell} $[2,2]$ keeps face knots for
+  $u$ against cell-centre knots for $p$, the same $H/2$ mismatch.
+  \item \textbf{Exact $\nabla\!\cdot V_h\subset Q_h$ under the map.} Sharing the
+  map keeps all knot lines coincident. Where the map is not affine, however,
+  $\partial_X$ brings a factor $1/(1+\frac14a'(u))$, so the inclusion is exact
+  only where $a'$ and $b'$ vanish. The measured kernel is still just the
+  constant.
+  \item \textbf{Speed.} Every coarse element of a stripe is warped, and building
+  and assembling the square mesh at $N=8$ takes about 100\,s.
+  \item \textbf{Invertibility} of the 2D shift ($1+S_t>0$) is not checked in the
+  code.
+\end{itemize}
+
+\sloppy
+\paragraph{Code.}
+\begin{itemize}[nosep]
+  \item \texttt{general\_solve/warp.py}: the stripe map for side data and its
+  warped squares.
+  \item \texttt{general\_solve/warp2d.py}: the 2D side shift, the separable cell
+  map (\texttt{RAMP}, \texttt{MAP\_DEGREE}, \texttt{\_cell\_factor}), its
+  quadrature, and \texttt{\_polys} and \texttt{Subs}, which the divergence uses.
+  \item \texttt{general\_solve/divergence.py}: \texttt{KnotMap}, \texttt{clip},
+  \texttt{region\_quadrature}, \texttt{assemble} and \texttt{check\_maps}.
+  \item \texttt{general\_solve/integration.py}: \texttt{is\_warped},
+  \texttt{\_warp\_pieces}, \texttt{\_warp\_quad} and the dispatch to
+  \texttt{warp2d.element\_quad} and \texttt{element\_phi\_at}.
+  \item \texttt{general\_solve/patch.py}: the choice of map (Section~\ref{sec:dispatch}).
+  \item \texttt{general\_solve/variable.py} and \texttt{globals.py}:
+  \texttt{CENTERED}, \texttt{geometric\_dofloc} and \texttt{dof\_offset}.
+  \item \texttt{general\_solve/constraints.py}: the trace and derivative
+  constraint, and \texttt{\_drop\_unused}.
+  \item \texttt{general\_solve/integration\_mappings.py}: the strip shear maps.
+  \item \texttt{general\_solve/stokes.py}: \texttt{zigzag} passed through to the
+  variables.
+\end{itemize}
+
+\end{document}

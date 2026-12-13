@@ -1,0 +1,229 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,enumitem,array}
+\newcommand{\Sp}{\mathcal{S}}
+\newcommand{\Z}{\mathbb{Z}}
+
+\title{B-splines for Galerkin differencing: knots, dofs and key properties}
+\author{Implementation notes, \texttt{general\_solve} (branch \texttt{bspline})}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Uniform B-splines}
+
+On a uniform grid of spacing $h$, every shape function is a translate of one
+\emph{cardinal} B-spline $B_p$ of degree $p$, scaled to the grid:
+$\phi_j(x)=B_p\big((x-x_j)/h\big)$. $B_p$ is defined by repeated convolution of
+the unit box:
+\[
+B_0=\chi_{[-\frac12,\frac12)},\qquad B_p = B_{p-1}*B_0 .
+\]
+In this centred form, $B_p$ is symmetric about $0$ and has support
+$[-\frac{p+1}2,\frac{p+1}2]$. The first three are
+\begin{align*}
+B_1(t)&=1-|t|, && |t|\le1,\\
+B_2(t)&=\begin{cases}\frac34-t^2,&|t|\le\frac12,\\[2pt]
+  \frac12\big(\frac32-|t|\big)^2,&\frac12\le|t|\le\frac32,\end{cases}\\
+B_3(t)&=\begin{cases}\frac23-t^2+\frac12|t|^3,&|t|\le1,\\[2pt]
+  \frac16(2-|t|)^3,&1\le|t|\le2.\end{cases}
+\end{align*}
+The \textbf{knots} of $B_p$ are the $p+2$ points
+$-\frac{p+1}2,\dots,\frac{p+1}2$ (unit spacing). Between consecutive knots $B_p$
+is one polynomial of degree $p$, and at a knot it is $C^{p-1}$.
+
+\section{Key properties}
+
+Let $\Sp_p$ be the span of the translates $B_p(t-j)$, $j\in\Z$: all piecewise
+degree-$p$, $C^{p-1}$ functions on the knot grid of $B_p$.
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Local support.} $B_p$ is nonzero on $p+1$ knot spans. A point is
+  covered by exactly $p+1$ basis functions. This sets the stencil width and the
+  number of ghost layers at an interface.
+  \item \textbf{Nonnegativity and partition of unity.} $B_p\ge0$, and
+  $\sum_jB_p(t-j)=1$. Constants are reproduced exactly.
+  \item \textbf{Polynomial reproduction.} $\Sp_p$ contains every polynomial of
+  degree $\le p$. In particular $\sum_j j\,B_p(t-j)=t$: the coefficient that
+  reproduces $t$ is the dof's own position (its Greville point, the centre of
+  the support). This is why $x$ and $y$ stay in the space under a map
+  $X=H(u+\text{spline})$ (\texttt{interface\_warp.tex}).
+  \item \textbf{Approximation.} The best approximation in $\Sp_p$ has error
+  $O(h^{p+1})$ in $L^2$ and $O(h^p)$ in $H^1$. In 2D, tensor products
+  $B_{p_x}(x)B_{p_y}(y)$ give $O(h^{\min p+1})$ in $L^2$. That is the
+  ``lowest $p$ sets the order'' rule of the order sets A and B.
+  \item \textbf{Not interpolatory.} For $p\ge2$, $\phi_j(x_k)\ne\delta_{jk}$: a
+  coefficient is not the value at its dof. ($B_1$ is the exception.) Lagrange
+  (interpolatory) GD stencils have the same local polynomial accuracy but are
+  only $C^0$ or discontinuous between cells. The B-spline space is used
+  (\texttt{LAG = False}) because its smoothness and nesting are what make exact
+  continuity across levels possible.
+  \item \textbf{Derivatives stay on the same knots.}
+  \[
+  B_p'(t)=B_{p-1}\big(t+\tfrac12\big)-B_{p-1}\big(t-\tfrac12\big).
+  \]
+  The two degree-$(p-1)$ splines on the right have their knots on the knot grid
+  of $B_p$. So $\frac{d}{dt}$ maps $\Sp_p$ into $\Sp_{p-1}$ on the \emph{same}
+  knots, and onto its mean-zero part when periodic. This is the identity behind
+  $\nabla\!\cdot V_h\subset Q_h$.
+  \item \textbf{Refinement (nesting).} $B_p$ is a finite combination of
+  half-width B-splines:
+  \[
+  B_p(t)=2^{-p}\sum_{k=0}^{p+1}\binom{p+1}{k}\,B_p\big(2t-k+\tfrac{p+1}2\big).
+  \]
+  The half-width splines have knots on the knots of $B_p$ \emph{and} at their
+  midpoints. A coarse spline lies in a fine spline space exactly when every
+  coarse knot is a fine knot. Where the dofs are does not matter.
+\end{enumerate}
+
+\section{Knots versus dofs}
+
+A dof is attached to the centre of its function's support.
+\begin{itemize}
+  \item \textbf{Odd $p$.} The support spans an even number of knot spans, so the
+  centre is a knot: the \emph{dof sits on a knot}. Hats ($p=1$) have their peak
+  on a knot.
+  \item \textbf{Even $p$.} The support spans an odd number of spans, so the centre
+  is the midpoint of a span: the \emph{dof sits midway between knots}. The
+  knots are then the midpoints between dofs.
+\end{itemize}
+\textbf{The code's reference spline} has support $[\ell,\ell+p+1]$ with
+$\ell=-\lfloor(p+1)/2\rfloor$ (\texttt{\_support} in \texttt{warp.py},
+\texttt{warp2d.py}). For odd $p$ it is centred on its anchor. For even $p$ it is
+half a cell off-centre, with knots at the anchor and at integer offsets from it.
+\begin{itemize}
+  \item Without \texttt{CENTERED}, an even-degree spline is therefore centred
+  half a cell from its dof.
+  \item With \texttt{CENTERED} (the default), side data of even degree normal to
+  the face is placed on the cell geometry instead (\texttt{geometric\_dofloc}).
+  The anchor is half a cell before the face, so the spline is centred on the face
+  dof and its knots are cell centres. The true dof position is the anchor plus
+  \texttt{dof\_offset}.
+\end{itemize}
+
+\paragraph{Where the knots are, for each variable} (cell size $H$; faces at $jH$,
+cell centres at $(j+\frac12)H$):
+
+\begin{center}
+\small
+\begin{tabular}{lll>{\raggedright\arraybackslash}p{6.2cm}}
+\toprule
+variable & dofs ($x$, $y$) & orders & knots ($x$; $y$) \\
+\midrule
+$p$, \texttt{cell} & centre, centre & $[1,1]$ & centres; centres (dofs are knots) \\
+$u$, \texttt{xside}, centred & face, centre & $[2,1]$ & centres (midway between dofs); centres \\
+$v$, \texttt{yside}, centred & centre, face & $[1,2]$ & centres; centres \\
+$u$, \texttt{xside}, not centred & face, centre & $[2,1]$ & faces (spline centred on a cell centre); centres \\
+$u$, \texttt{xside} & face, centre & $[3,2]$ & faces (dofs are knots); centres \\
+$p$, \texttt{cell} & centre, centre & $[2,2]$ & centres; centres (spline centred half a cell off, on a face) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+For set B with centring, \emph{every} knot of $p$, $u$ and $v$ is a cell centre.
+They share one knot grid, which is why they can share one coarse map. Set A
+($u\in[3,2]$, $p\in[2,2]$) does not: $u$ has face knots in $x$, while $p$ has
+cell-centre knots. That is the same $H/2$ offset that centring removed for
+set B.
+
+\section{The trace}
+
+\paragraph{What it is.}
+The \emph{trace} of a function on a line $\Gamma$ is its restriction to
+$\Gamma$, $\gamma u=u|_\Gamma$. On the composite mesh the solution is assembled
+from two spline spaces: coarse functions on one side of $\Gamma'$ and fine
+functions on the other. ($\Gamma'$ is where the support switches from coarse to
+fine.) Each side has its own trace on $\Gamma'$, and the composite function is
+continuous exactly when the two traces agree.
+
+\paragraph{Where it comes from.}
+The weak forms $(\nabla u,\nabla v)$ and $(q,\nabla\!\cdot v)$ are integrals over
+$\Omega$ of first derivatives. A piecewise-smooth function is in $H^1(\Omega)$
+if and only if its traces match on every internal interface. Otherwise its
+distributional gradient contains a line measure, $[u]\,n\,\delta_{\Gamma'}$,
+that the element-by-element integrals never see. The trace theorem makes this
+precise: $\gamma:H^1(\Omega)\to H^{1/2}(\Gamma)$ is well defined, and gluing
+two $H^1$ pieces gives an $H^1$ function only when the traces coincide.
+
+\paragraph{Why it matters.}
+\begin{itemize}
+  \item \textbf{Conformity.} The Galerkin method is consistent only if
+  $V_h\subset H^1$. A space with jumps is nonconforming. The discrete forms then
+  miss the jump terms, and the error contains a consistency term that does not
+  shrink with the approximation error. Without exact continuity the observed
+  order fell to $\approx0.9$.
+  \item \textbf{Mass conservation in Stokes.} For the divergence, the normal
+  trace must match: $\int_\Omega\nabla\!\cdot v_h$ equals the net flux through
+  the jumps. When it does not vanish, the constant pressure leaves the kernel of
+  $B^T$. This was observed on the square ($\lambda_0=2.3\times10^{-7}$ instead of
+  $10^{-14}$).
+\end{itemize}
+
+\paragraph{How the code enforces it.}
+The ghost (fine) dofs next to $\Gamma'$ are not unknowns. Their values are fixed
+by matching, on quadrature points along $\Gamma'$, the trace and the one-sided
+normal derivatives of order $k<K$ (by least squares; \texttt{constraints.py}).
+The derivatives are needed because a line crosses $K$ layers of ghosts, and the
+trace alone does not determine them.
+
+\paragraph{When the match can be exact.}
+For a tensor-product function on a vertical line $x=x_0$,
+\[
+\gamma\big(B_{p_x}(x-x_i)\,B_{p_y}(y-y_j)\big)=B_{p_x}(x_0-x_i)\,B_{p_y}(y-y_j),
+\]
+a spline in $y$ alone, on the $y$-knots. So the trace space on a vertical edge
+is the 1D spline space on the \emph{tangential} knots. The normal knots enter
+only through the constant factor. The coarse trace can be matched exactly by
+fine functions iff the coarse trace space lies inside the fine one. By
+property 7, that means:
+\begin{itemize}[nosep]
+  \item every tangential coarse knot along $\Gamma'$ is a fine knot;
+  \item under a map, the map is affine along $\Gamma'$.
+\end{itemize}
+If either fails, the least-squares fit leaves a residual, and that residual is
+the jump. This was the cause of the $0.1$ jumps on the square with per-edge
+signs.
+
+\section{Consequences for refinement and Stokes}
+
+\paragraph{Nesting across levels.}
+Property 7 says the knot grids must nest. With $h=H/2$:
+\begin{itemize}
+  \item \textbf{Face knots} $jH=2j\,h$ are fine faces, so they nest
+  automatically.
+  \item \textbf{Cell-centre knots} $(j+\frac12)H=(2j+1)h$ are fine \emph{faces},
+  not fine cell centres $(i+\frac12)h$. They sit midway between fine knots, a
+  quarter coarse cell off.
+\end{itemize}
+Cell-centre knot grids therefore need the coarse map to shift the knots by
+$\pm H/4$ along each fine edge (see \texttt{interface\_warp.tex} and
+\texttt{knot\_diagram.png}). Only the knots \emph{tangential} to the interface
+must nest for the trace to be continuous. In the normal direction the ghost
+constraint matches the trace and the normal derivatives.
+
+\paragraph{Continuity under a map.}
+If the coarse functions are $B_p(u(x)-j)$ through a map $u(x)$, the trace along
+an edge is a spline in the edge coordinate only if $u$ is affine there. It is
+then in the fine trace space if, in addition, the mapped knots are fine knots.
+Both conditions are needed along every fine edge.
+
+\paragraph{Divergence compatibility.}
+By property 6, $\partial_xu_h$ for $u\in\Sp(2,1)$ lies in $\Sp(1,1)$ on the same
+knots. It is in the pressure space $Q_h=\Sp(1,1)$ only if the $x$-knots of $u$
+are the $x$-knots of $p$. Without centring they were offset by $H/2$ (faces
+against centres), and the uniform mesh had 3 spurious pressure modes. With
+centring, $\nabla\!\cdot V_h\subset Q_h$ holds on uniform meshes
+(\texttt{schur\_stability.tex}).
+
+\paragraph{Knots in the code.}
+\begin{itemize}[nosep]
+  \item \texttt{shape\_functions.func\_map[False][p]}: the reference B-spline of
+  degree $p$.
+  \item \texttt{warp2d.Basis1D}: the same spline as polynomials per knot span,
+  with derivatives.
+  \item \texttt{variable.geometric\_dofloc} and \texttt{dof\_offset}: centring.
+  \item \texttt{warp2d.Shift2D}: knot positions $k_0+\Z$ in the coarse parameter,
+  and the map $X=H(u+\frac14a(u))$.
+\end{itemize}
+
+\end{document}
