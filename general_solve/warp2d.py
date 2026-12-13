@@ -44,6 +44,13 @@ MAP_DEGREE = 2
 # the trace does not nest (jumps ~0.1 at N=8); a closed frame admits only the
 # uniform shift. 'auto': per-edge on stripes, uniform on squares
 EDGE_SIGNS = 'auto'
+# cell-grid map: coarse splines whose support comes within FRAME_MARGIN coarse
+# cells of the fine frame get the edge value too, so the map is affine (a = edge
+# value) on a band outside Gamma'. The ghost fit matches the trace and the
+# normal derivatives up to p_n; with a still curving just outside Gamma' the
+# coarse function is not a fine polynomial there and the fit is inexact (jumps
+# ~1e-5 with RAMP=0.15, ~2e-4 with RAMP=0 on square refinement, N=8)
+FRAME_MARGIN = 1.
 
 def _support(p):
 	lo = -((p+1)//2)
@@ -151,6 +158,7 @@ class Shift2D:
 				if best is None or gap < best[0]:
 					best = (gap,val)
 			gap,val = best
+			gap = max(0.,gap-FRAME_MARGIN*H)
 			if gap <= 1e-12:
 				coefs[k] = val
 			elif RAMP > 0:

@@ -1,0 +1,236 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.9in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx}
+\usepackage[hidelinks]{hyperref}
+\makeatletter\newcommand\inputtable[1]{\@@input #1 }\makeatother
+\title{Finite-element properties at finite-difference cost:\\
+Galerkin-difference stencils for Stokes on refined MAC grids}
+\author{}
+\date{\today}
+\begin{document}
+\maketitle
+\sloppy
+
+\section{Goal and status}
+The goal is a Stokes discretization that
+\begin{enumerate}
+  \item is \textbf{second order} in velocity and pressure, also across
+  coarse--fine interfaces;
+  \item is \textbf{stable}: an inf--sup constant bounded away from zero
+  independently of $h$;
+  \item has a viscous operator that stays \textbf{symmetric positive
+  definite} under refinement, with a \textbf{constructible exact square root}
+  $A=G^{T}M_WG$ (needed, among other things, for discrete
+  fluctuation--dissipation balance);
+  \item \textbf{runs on a MAC grid} at finite-difference cost: unknowns on
+  faces and cell centres, operators as precomputed sparse stencils, no
+  quadrature at run time.
+\end{enumerate}
+Standard composite MAC schemes meet 2 (on uniform grids) and 4 but lose 3 at
+refinement interfaces: interpolated ghost values make the composite Laplacian
+non-symmetric with indefinite symmetric part. Galerkin differencing (GD) meets
+1--3 by construction of a finite-element space, but is assembled like a finite
+element method. This note extracts the GD operators once, as stencils on the
+MAC unknowns of each level, and runs them as a finite-difference scheme.
+
+\begin{center}
+\small
+\begin{tabular}{p{4.6cm}p{4.9cm}p{5.2cm}}
+\toprule
+criterion & composite MAC & GD stencils, FD form\\
+\midrule
+second order, velocity & yes & yes (all refined patterns, $N\le32$)\\
+second order, pressure & $L^2$ $1.85$--$1.94$, $L^\infty$ $1.4$--$1.7$ & $L^2$ $1.5$--$1.95$, $L^\infty$ $0.9$--$1.4$: \textbf{open}\\
+stable (inf--sup) & not measured & $\beta=0.49$--$0.93$, $h$-independent\\
+SPD viscous operator & no: $\sim\!10\%$ asymmetric, $\lambda_{\min}(\mathrm{sym})<0$ & yes, modulo constants\\
+exact square root & no (refined) & yes, $A=(EC)^{T}M_W(EC)$ to $10^{-15}$\\
+fluctuation--dissipation & no (refined) & exact, $NN^{T}=A$ to $10^{-15}$\\
+unknowns & composite MAC, sharp interface & MAC unknowns of each level, zigzag interface\\
+online cost & $7$ nonzeros/row & $26$ nonzeros/row (uniform), no quadrature\\
+\bottomrule
+\end{tabular}
+\end{center}
+The square-root, SPD and fluctuation--dissipation results are in
+\texttt{pseudo\_divergence.tex}, \texttt{laplace\_spd.tex} and
+\texttt{schur\_stability.tex}. The open item is the pressure at the interface:
+first order in $L^\infty$, for GD and (less severely) for MAC.
+
+\section{From finite elements to stencils}
+\paragraph{Offline (once per mesh).} GD assembles, on the true dofs, the
+constrained Stokes matrix
+$S=C^{T}\begin{bmatrix}K&D^{T}\\D&0\end{bmatrix}C$, the constrained velocity
+mass matrix $M_C=C^{T}MC$, and the evaluation matrix
+$V_{ij}=\phi_j(g_i)$, the value of the $j$-th global (ghost-completed) basis
+function at the centre $g_i$ of the $i$-th. Each row is a stencil on the MAC
+unknowns of the levels it touches: away from the interface every row is the
+uniform stencil, so only $O(N)$ distinct stencils exist per interface.
+On the uniform mesh a velocity row of $S$ has $27$ entries, a row of $M_C$
+$15$, a row of $V$ $2.6$ on average.
+
+\paragraph{Online (every solve or time step).} Only grid values and stencils:
+\[
+  \text{samples } f(g)\ \xrightarrow{\ M_C\ }\ \text{load}
+  \ \xrightarrow{\ S^{-1}\ }\ \text{coefficients } c
+  \ \xrightarrow{\ V\ }\ \text{point values } Vc .
+\]
+No quadrature, no element loops, no constraint solves. The matrix is the GD
+matrix, so symmetry, the inf--sup constant and the exact square root carry
+over unchanged. The centres $g_i$ are the circular means of the global basis
+functions (Greville points to $O(h^{2})$). On the uniform mesh they are the
+MAC locations; near a refinement interface the coarse ones are moved by the
+knot map (up to $H/4$).
+
+\paragraph{Why the mass and evaluation stencils matter.} The naive reading of
+$S$ as a difference scheme divides each row by its lumped mass
+$w_i=\int\phi_i$ and treats the coefficients as point values. It is consistent,
+but a B-spline coefficient is not a point value ($c_i=f(g_i)+O(h^{2})$ with a
+large constant), and lumping changes the load by another $O(h^{2})$. On the
+uniform mesh at $N=16$ the lumped reading gives velocity and pressure errors
+$4.2\times10^{-2}$ and $3.0\times10^{-2}$; with $M_C$ and $V$ they drop to
+$1.8\times10^{-2}$ and $3.2\times10^{-3}$ (MAC: $9.2\times10^{-3}$ and
+$3.2\times10^{-3}$). On refined meshes the lumped reading also loses order in
+the velocity maximum norm (rate $\approx1$ at $N=16\to32$), because the moved
+coarse centres are not where the lumped scheme puts its point values.
+
+\paragraph{Forcing options.} Interpolating the samples first
+($M_CV^{-1}f(g)$, one sparse solve with $V$) halves the uniform velocity error
+($4.5\times10^{-3}$ at $N=16$, half of MAC's) and doubles the pressure error
+($6.4\times10^{-3}$). The default is plain sampling.
+
+\section{Three solvers, one problem}
+All three solve the periodic Stokes problem of \texttt{gd\_stokes\_convergence.tex}
+(phases $.1,.3,.2,.4$, $\mu=1$) with the same mean-value bordering and a sparse
+direct solver.
+\begin{description}
+  \item[GD.] The Galerkin solve: consistent load $C^{T}\!\int\mathbf f\cdot\boldsymbol\phi$
+  (quadrature), errors of the reconstructed field in $L^{2}$ over the domain.
+  \item[GD stencils, FD form.] As above: $M_Cf(g)$, solve with $S$, point values
+  $Vc$; errors pointwise at $g_i$, weighted by $w_i$ for the discrete $L^{2}$
+  norm, exactly as for MAC.
+  \item[MAC.] The composite MAC scheme of \texttt{finite\_difference/stokes.py}:
+  conservative divergence, 5-point Laplacian on each level, least-squares
+  quadratic ghosts at the sharp coarse--fine interface.
+\end{description}
+GD and its FD form share the matrix and differ only in the load and in where
+the error is measured. MAC uses a different (sharp) composite grid, so the
+comparison is of schemes at the same $N$, not of the same unknowns.
+
+\section{Convergence}
+\begin{center}
+\includegraphics[width=\textwidth]{fd_gd_convergence.png}
+\end{center}
+
+\begin{center}
+\scriptsize\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{rcccccc}
+\toprule
+& \multicolumn{2}{c}{GD} & \multicolumn{2}{c}{GD stencils, FD form} & \multicolumn{2}{c}{MAC}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+$N$ & $u$, $L^2$ (rate) & $p$, $L^2$ (rate) & $u$, $L^2$ (rate) & $p$, $L^2$ (rate) & $u$, $L^2$ (rate) & $p$, $L^2$ (rate)\\
+\midrule
+\inputtable{fd_gd_tables.tex}
+\bottomrule
+\end{tabular}
+\end{center}
+
+Rates in parentheses are $\log_2(e_N/e_{2N})$. The refined $N=32$ runs are in
+progress. The table shows every pattern; the figure shows three.
+\begin{enumerate}
+  \item \textbf{All three are second order on the uniform mesh.} At $N=16$:
+  velocity $6.2\times10^{-3}$ (GD), $1.8\times10^{-2}$ (FD form),
+  $9.2\times10^{-3}$ (MAC); pressure $4.1\times10^{-3}$, $3.2\times10^{-3}$,
+  $3.2\times10^{-3}$. The FD form matches MAC in pressure and is within a
+  factor two in velocity (a factor two better with interpolated forcing).
+  \item \textbf{On refined meshes the pressure loses order for every solver.}
+  The pressure loss is a property of the operator: GD and its FD form
+  share it, and MAC with its sharp interface loses order too
+  ($L^\infty$ rates $1.45$--$1.66$).
+  \item \textbf{GD is as accurate as MAC on refined meshes.} At $N=16$ GD's
+  velocity error is $0.76$--$0.90$ of MAC's on every pattern. Its pressure
+  error is $0.55$--$0.58$ of MAC's on the horizontal stripes, about equal on
+  the vertical stripes, $0.82$ on the coarse-centre square, and $1.47$ times
+  MAC's on the fine-centre square.
+  \item \textbf{GD reaches this with fewer unknowns.} On the stripe at $N=16$
+  GD has $1616$ unknowns against MAC's $1936$, and $12$--$18\%$ fewer on every
+  refined pattern: the zigzag replaces the coarse dofs under the fine patch by
+  ghosts.
+\end{enumerate}
+
+
+\section{Cost}
+\subsection{Measured}
+\begin{center}
+\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+& & \multicolumn{4}{c}{GD stencils} & \multicolumn{4}{c}{MAC}\\
+\cmidrule(lr){3-6}\cmidrule(lr){7-10}
+mesh & $N$ & $n$ & nnz/row & assemble (s) & solve (s) & $n$ & nnz/row & assemble (s) & solve (s)\\
+\midrule
+\inputtable{fd_gd_cost_table.tex}
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{center}
+\includegraphics[width=.7\textwidth]{fd_gd_cost.png}
+\end{center}
+\emph{The timings are indicative only.} Up to seven runs shared the CPU, and
+the GD assembly is research Python (per-element loops, polygon clipping for
+the divergence, warped quadrature). Solve times use SciPy's
+\texttt{spsolve} (SuperLU) on the bordered system. The trend lines in the plot
+are fitted to the uniform meshes; hollow markers are refined meshes.
+
+\subsection{Complexity}
+Let $n$ be the number of unknowns, $h$ the finest spacing.
+\begin{description}
+  \item[Stencil size.] On the uniform mesh a GD velocity row has $27$ nonzeros
+  ($15$ from the $[2,1]$ stiffness, which couples $5\times3$ dofs, and $12$
+  from $D^{T}$), a pressure row $24$; MAC has $7$ and $5$. On refined meshes the
+  ghost constraints widen the interface rows (mean $28$--$43$ per row at
+  $N=8,16$, tending to $26$ as the interface's share of the dofs falls like
+  $1/N$); MAC's interface rows widen too ($8$--$10$ per row).
+  \item[Applying the operator.] One matrix-vector product costs one
+  multiply-add per nonzero: about $26n$ for GD against $7n$ for MAC, a factor
+  $\approx3.7$. Both are $O(n)$. This is the cost per time step of an explicit
+  scheme and per iteration of a Krylov solver.
+  \item[Sparse direct solve.] With a nested-dissection ordering in 2D,
+  factorization costs $O(n^{3/2})$ flops and $O(n\log n)$ memory. The
+  separators must be as wide as the stencil's reach: two cells for the GD
+  quadratic splines, one for MAC. Doubling the separator width roughly
+  quadruples the dense separator blocks' fill and multiplies their factorization
+  flops by up to $8$, at the same $n$ (a heuristic bound, not measured here). Measured: GD's
+  solve is $4.2$ times MAC's at $N=64$ ($3.05$\,s against $0.72$\,s), with
+  fitted growth $n^{1.6}$ against $n^{1.2}$ over $N=16$--$64$, so the
+  asymptotic gap has not been reached.
+  \item[Iterative solve.] Both stiffness matrices scale like $h^{-2}$, so the
+  iteration counts are comparable for the same preconditioner. The GD
+  saddle-point matrix is symmetric (indefinite), so MINRES with a
+  block-diagonal preconditioner applies. The refined MAC Laplacian is not
+  symmetric (asymmetry about $10\%$, \texttt{finite\_difference/}), so it needs
+  GMRES. At the same $n$ GD costs about $3.7$ times MAC per iteration.
+  \item[Assembly.] Assembly costs $O(n\,n_q\,n_{\rm loc}^{2})$ for GD ($n_q$
+  quadrature points per element, $n_{\rm loc}$ dofs per element) and $O(n)$
+  with a small constant for MAC. Here it dominates everything: $268$\,s
+  against $1.6$\,s at $N=64$ uniform, and $300$--$600$\,s at $N=8$ on refined
+  meshes. Its cost on refined meshes comes from the interface geometry, not
+  from $n$.
+  \item[Assembly is offline.] Away from the interface every GD stencil is the
+  uniform one, so only $O(N)$ distinct stencils exist per interface (the
+  interface length divided by the period of the zigzag). Computed once and
+  stored, they make the online cost that of a finite-difference code with a
+  $26$-point stencil: a constant factor of about $3.7$ over MAC per operator
+  application, with no assembly, and the extraction cost would scale with the
+  interface length instead of the area.
+\end{description}
+
+\paragraph{Summary.} Per unknown, GD stencils cost about $4$ times MAC to apply
+or solve, and on refined meshes give the same velocity accuracy, comparable
+pressure accuracy, a symmetric operator with an exact square root, and
+$12$--$18\%$ fewer unknowns. Read as plain finite differences (lumped mass,
+point values) they lose a factor $5$--$9$ in accuracy, so the consistent mass,
+or an equivalent correction of the forcing, belongs to the scheme.
+
+\paragraph{Reproducing.}
+\texttt{python -m finite\_difference.gd\_stencils <rtype> <rname|none> N ...};
+\texttt{python docs/convergence\_report.py}.
+\end{document}

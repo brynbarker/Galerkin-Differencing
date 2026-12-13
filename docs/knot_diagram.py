@@ -1,7 +1,9 @@
 '''Knots relative to dofs, and how the coarse knots must sit relative to the
 fine knots at the refinement interface (set B, cell-grid geometry).
 
-usage: python docs/knot_diagram.py <repo> <out.png>
+usage: python docs/knot_diagram.py <repo> <out.png> [--panels]
+  --panels: also write panels (a)-(d) without titles, as <out>_a.png ... _d.png
+  (for interface_warp.tex, where the captions carry the explanation)
 '''
 import sys,io,os,contextlib
 import numpy as np
@@ -43,9 +45,9 @@ for k in (1.5,2.5,3.5,4.5):
 ax.plot(1.5,1,'o',c=CP,ms=8); ax.plot(3,.75,'>',c=CU,ms=9)
 for c in np.arange(.5,4,1): ax.plot(c,-.3,'o',c=CP,ms=6)
 for f in range(5): ax.plot(f,-.3,'>',c=CU,ms=6)
-ax.text(4.25,-.05,'p knots',color=CP,fontsize=8,va='center')
-ax.text(4.25,-.15,'u knots',color=CU,fontsize=8,va='center')
-ax.text(4.25,-.3,'dofs',fontsize=8,va='center')
+ax.text(4.25,-.02,'p knots',color=CP,fontsize=8,va='center')
+ax.text(4.25,-.16,'u knots',color=CU,fontsize=8,va='center')
+ax.text(4.25,-.31,'dofs',fontsize=8,va='center')
 ax.set_xlim(-.2,4.9); ax.set_ylim(-.42,1.75); ax.set_yticks([])
 ax.set_xticks(range(5)); ax.set_xticklabels(['face']*5,fontsize=7)
 ax.legend(fontsize=8,loc='upper left')
@@ -167,11 +169,33 @@ txt = ("Rules for continuity (cell-grid data: p [1,1], u [2,1], v [1,2] with CEN
 	   "    one. Since the two edges are +H/4 and \u2212H/4 off a coarse knot, rule 3 can\n"
 	   "    hold on only one of them. Per-edge signs broke rule 2 instead (the shift\n"
 	   "    changed sign along the perpendicular edges): jumps of 0.1-0.2 at N=8.\n"
-	   "    EDGE_SIGNS = 'auto' keeps rule 2 everywhere on squares (jumps < 2e-5).\n\n"
+	   "    EDGE_SIGNS = 'auto' keeps rule 2 everywhere on squares.\n\n"
 	   "5. On a stripe there is no interface normal to the tangential axis, so the\n"
-	   "    tangential shift is a global translation and both \u0393' can be knots.")
+	   "    tangential shift is a global translation and both \u0393' can be knots.\n\n"
+	   "6. The map must be affine on a band just outside \u0393' too: the ghost fit\n"
+	   "    matches normal derivatives up to p_n, which see any curvature of the map.\n"
+	   "    FRAME_MARGIN = 1 coarse cell; with it, jumps < 4e-8 on stripe and square.")
 ax.text(0,1,txt,va='top',fontsize=9.5,family='monospace')
 
 fig.suptitle('Knot placement relative to dofs, and coarse/fine knot nesting at the refinement interface (set B, cell-grid geometry, N = 8)',fontsize=12)
 plt.tight_layout(rect=(0,0,1,.97)); plt.savefig(out,dpi=120)
 print('saved',out)
+if '--panels' in sys.argv:
+	stem = out[:-4] if out.endswith('.png') else out
+	fig.suptitle('')
+	r = fig.canvas.get_renderer()
+	import matplotlib.text as mtext
+	scale = dict(a=1.3,b=1.4,c=1.45,d=1.25)
+	for axp in fig.axes:
+		axp.set_title('')
+	fig.axes[4].texts[0].set_visible(False)   # the rules panel
+	for axp,tag in zip(fig.axes[:4],'abcd'):
+		# panels are shown at a fraction of the 17in figure width: enlarge text
+		for t in axp.findobj(mtext.Text):
+			t.set_fontsize(t.get_fontsize()*scale[tag])
+		if tag == 'c':
+			axp.legend(fontsize=8*scale[tag],loc='upper center',bbox_to_anchor=(.5,-.12),ncol=2,frameon=False)
+		r = fig.canvas.get_renderer()
+		bb = axp.get_tightbbox(r).transformed(fig.dpi_scale_trans.inverted()).padded(.08)
+		fig.savefig(stem+'_'+tag+'.png',dpi=150,bbox_inches=bb)
+		print('saved',stem+'_'+tag+'.png')

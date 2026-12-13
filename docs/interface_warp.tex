@@ -1,6 +1,6 @@
 \documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}
-\usepackage{amsmath,amssymb,amsthm,booktabs,enumitem}
+\usepackage{amsmath,amssymb,amsthm,booktabs,enumitem,graphicx}
 \newtheorem{proposition}{Proposition}
 \newcommand{\Sp}{\mathcal{S}}
 \newcommand{\R}{\mathbb{R}}
@@ -462,11 +462,41 @@ weakest pressure mode was a sign-alternating coarse column at $x=0.5625$, and
 the pressure picked up a checkerboard on the fine patch (ratio $2.48$). With
 per-edge signs both edges sit on coarse knots.
 
+\paragraph{Square refinement: one shift for the closed frame}
+(\texttt{EDGE\_SIGNS}, default \texttt{'auto'}). On a square the per-edge rule
+fails. The low and high fine edges ($0.34375$ and $0.65625$ at $N=8$) need
+opposite signs, so $b$ must change from $+1$ to $-1$ between them, which is
+exactly along the vertical fine edges. There the coarse knots in $y$ miss the
+fine knots, the coarse trace does not nest, and the velocity jumped by about
+$0.1$. No map can fix this: for the trace to nest, the shift must be constant
+along each horizontal edge, and those edges join the left and right edges at
+the corners. A closed frame therefore admits only one translation.
+\texttt{'auto'} uses per-edge signs on stripes and a single shift (the first
+edge's sign) on squares. The high edges then sit off a coarse knot. That is
+allowed for continuity (Section~\ref{sec:constraints}) but weakens pressure
+control there, the effect described in the previous paragraph.
+
+\paragraph{An affine band outside $\Gamma'$} (\texttt{FRAME\_MARGIN}, default
+$1$ coarse cell). Without it, $a$ reaches its edge value with zero slope only
+at $\Gamma'$ itself and still curves just outside (at $N=8$ with
+$\mathtt{RAMP}=0$, $a=0.971$ half a coarse cell from $\Gamma'$). The ghost fit
+of \texttt{xside} $[2,1]$ at a vertical edge matches the second normal
+derivative ($K=3$), which sees that curvature, so the fit was inexact: residual
+$8.6\times10^{-6}$ ($\mathtt{RAMP}=0.15$) and $1.4\times10^{-4}$
+($\mathtt{RAMP}=0$), with velocity jumps of $1.8\times10^{-5}$ and
+$2.7\times10^{-4}$ on the square. With the margin, every coarse map spline whose
+support comes within one coarse cell of the frame takes the edge value, so the
+map is exactly affine on that band and the ramp starts beyond it. The residual
+drops to $1.5\times10^{-15}$, and the jumps to $3\times10^{-8}$ (the level of the
+$\pm10^{-9}$ evaluation offset), for both ramps. The pressure ($K=2$) was never
+affected.
+
 \paragraph{Consequences.}
 \begin{itemize}[nosep]
-  \item \textbf{Continuity.} On the vertical stripe at $N=8$, \texttt{cell}
-  $[1,1]$, \texttt{xside} $[2,1]$ and \texttt{yside} $[1,2]$ have no jumps above
-  $10^{-5}$, and their trace residuals are about $3\times10^{-15}$.
+  \item \textbf{Continuity.} On the vertical stripe and the square at $N=8$,
+  for $\mathtt{RAMP}=0.15$ and $0$, \texttt{cell} $[1,1]$, \texttt{xside}
+  $[2,1]$ and \texttt{yside} $[1,2]$ have no jumps above $4\times10^{-8}$, and
+  their trace residuals are about $10^{-15}$.
   \item \textbf{Linear reproduction.} $X/H=u+\frac14a(u)$ with $a$ quadratic.
   For a variable of degree 1 in $x$ (pressure, $v$), $x$ is no longer reproduced
   exactly where $a$ ramps. The map is smooth and independent of $H$, so the
@@ -502,6 +532,174 @@ geometry & stripe & square \\
 \texttt{warp2d.build\_shift}. Its cell-data branch ($D$ the $2{:}1$ compression)
 is no longer reached. \texttt{warp.FIT\_DEGREE} (default \texttt{None}: the
 variable's own normal order) sets the degree of $D$ and $S$ in the stripe map.
+
+\section{Knots, dofs and nesting at the interface}\label{sec:knots}
+
+Figures~\ref{fig:knots} and~\ref{fig:knots2d} show, for set B on the cell-grid
+geometry at $N=8$, where the knots sit relative to the dofs and how the coarse
+map makes the coarse knots nest in the fine ones. All panels are drawn from the maps the code
+builds (\texttt{docs/knot\_diagram.py}).
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.8\textwidth]{knot_diagram_a.png}\\
+{\small (a) uniform grid, one direction, in units of $H$}\\[10pt]
+\includegraphics[width=0.9\textwidth]{knot_diagram_b.png}\\
+{\small (b) coarse knots before and after the $H/4$ shift}\\[10pt]
+\includegraphics[width=\textwidth]{knot_diagram_c.png}\\
+{\small (c) the coarse map along $x$, $X=H\big(u+\frac14a(u)\big)$, $N=8$}
+\caption{Knot placement and nesting, set B, cell-grid geometry.
+(a) Every knot is a cell centre. Pressure dofs are knots; centred quadratic $u$
+dofs sit on faces, midway between knots. So $\partial_xu$ (degree 1, same knots)
+lies in the pressure space.
+(b) Coarse cell-centre knots $(j+\frac12)H$ fall midway between fine knots
+$(i+\frac12)h$, so a coarse trace on an interface would not be a fine spline.
+Shifted by $H/4$, every coarse knot is a fine knot (every second one).
+(c) The factor $a(u)$ on a stripe (per-edge signs: $+1$ at the left $\Gamma'$,
+$-1$ at the right) and on a square (one shift for the closed frame). Solid
+ticks: coarse knots that are fine knots; dotted: not. Shaded: zigzag strips;
+grey: the fine squares, where $a$ is unused. Next to each $\Gamma'$, $a$ is
+constant for one coarse cell (\texttt{FRAME\_MARGIN}) before it ramps to $0$
+over \texttt{RAMP}$\,=0.15$. On the square the right $\Gamma'$ is a quarter cell
+off a coarse knot, which continuity allows.}
+\label{fig:knots}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\textwidth]{knot_diagram_d.png}
+\caption{Square refinement, the bottom-left corner of the fine region (cell data,
+$N=8$). Red: coarse knot lines after the map; they ramp from the plain grid
+(bottom left) to $+H/4$ at the frame. Orange: fine knot lines. Along $\Gamma'$
+(thick) every coarse knot line continues as a fine one. Open red circles:
+nominal coarse pressure dofs; filled: their knot centres after the map. Dashed:
+the technical interface.}
+\label{fig:knots2d}
+\end{figure}
+
+\paragraph{Rules for continuity} (cell-grid data: $p$ $[1,1]$, $u$ $[2,1]$, $v$
+$[1,2]$, with \texttt{CENTERED}).
+\begin{enumerate}
+  \item \textbf{Knots, not dofs, must nest.} With centring every knot lies on
+  the cell-centre grid. Pressure dofs are knots; $u$ and $v$ dofs are midpoints
+  between knots in their even-degree direction (panel a).
+  \item \textbf{Tangential nesting.} Along each fine edge $\Gamma'$ the coarse
+  knots in the tangential direction must be fine knots, and the map must be
+  affine there (a pure translation). Then the coarse trace is a fine spline and
+  the ghost fit is exact. Coarse cell-centre knots lie midway between fine ones,
+  so this takes a tangential shift of $\pm H/4$ along the whole edge (panel b;
+  Figure~\ref{fig:knots2d} in two dimensions).
+  \item \textbf{Normal direction (optional).} $\Gamma'$ itself should be a
+  coarse knot, so that the coarse functions stop exactly there. This helps
+  pressure control but is not needed for continuity (panel c, ticks at
+  $\Gamma'$).
+  \item \textbf{A closed frame allows one shift.} On a square the $x$-shift is
+  tangential along the horizontal edges, so it must be one constant from the
+  left $\Gamma'$ to the right one. The two edges are $+H/4$ and $-H/4$ off a
+  coarse knot, so rule~3 can hold on only one of them. Per-edge signs broke
+  rule~2 instead (the shift changed sign along the perpendicular edges; jumps of
+  $0.1$--$0.2$ at $N=8$). \texttt{EDGE\_SIGNS = 'auto'} keeps rule~2 everywhere
+  on squares (panel c, purple).
+  \item \textbf{Stripes.} There is no interface normal to the tangential axis,
+  so the tangential shift is a global translation, and both $\Gamma'$ can be
+  coarse knots (panel c, green).
+  \item \textbf{An affine band outside $\Gamma'$.} The ghost fit matches normal
+  derivatives up to order $p_n$, which see any curvature of the map just outside
+  $\Gamma'$. \texttt{FRAME\_MARGIN} $=1$ coarse cell keeps the map affine there;
+  with it the jumps are below $4\times10^{-8}$ on stripe and square
+  (Section~\ref{sec:centred}).
+\end{enumerate}
+
+\section{Summary of the continuity constraints}\label{sec:constraints}
+
+With \texttt{globals.LAG = False}, three kinds of constraint make up $C$.
+They are built in \texttt{constraints.py} by
+\texttt{\_setup\_trace\_interface}, \texttt{\_setup\_boundary} and
+\texttt{\_drop\_unused}. They are the same code
+for every variable and every refinement pattern. Two things differ: how many
+normal derivatives the interface fit matches (set by where the dofs and knots
+sit), and which coarse map makes that fit exact (set by the refinement
+pattern).
+
+\subsection{The constraints}
+\begin{center}
+\begin{tabular}{p{0.2\textwidth}p{0.33\textwidth}p{0.37\textwidth}}
+\toprule
+constraint & constrained dofs & rule \\
+\midrule
+periodicity & images across the domain boundary & image $=$ partner, exactly \\
+interface fit & fine dofs whose support is not entirely on active fine quadrants (ghosts) &
+least-squares match of value and $K-1$ normal derivatives on $\Gamma'$ \\
+unused coarse dofs & coarse dofs no element uses (under the fine patch) &
+fixed to $0$, so they cannot become pressure null modes (Section~\ref{sec:unused}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+$\Gamma'$ is the union of all edges of active fine quadrants whose far side is
+not fine: the fine edge of the zigzag strip. On a square this collects all four
+edges, corners included, into one least-squares system. At Gauss points on
+$\Gamma'$ the rows are $\sqrt{w}\,h^k(\partial_n^k u_{\mathrm{fine}}-\partial_n^k
+u_{\mathrm{coarse}})$, $k<K$, with one-sided derivatives from samples within
+$h/2$ of $\Gamma'$. The ghosts become the minimum-norm least-squares combination
+of the other dofs, and the relative residual is stored as
+\texttt{trace\_residual}.
+
+\subsection{Dependence on the dof location: $K$}
+$K$ is the number of fine ghost layers crossing $\Gamma'$: $K=p_n$ when $\Gamma'$
+lies on a fine knot in the normal direction, $K=p_n+1$ otherwise ($p_n$ the
+degree normal to $\Gamma'$). Matching $K$ conditions makes the ghosts reproduce
+the coarse function's normal expansion through order $K-1$. Continuity needs
+only the value; the derivatives are what determine the ghosts uniquely
+(Section~2).
+\begin{center}\small
+\begin{tabular}{lccl}
+\toprule
+variable & vertical $\Gamma'$ & horizontal $\Gamma'$ & knots \\
+\midrule
+\texttt{xside} $[2,1]$ (set B $u$) & $K=3$: value, $\partial_x$, $\partial_x^2$ & $K=2$ & cell centres \\
+\texttt{yside} $[1,2]$ (set B $v$) & $K=2$ & $K=3$ & cell centres \\
+\texttt{cell} $[1,1]$ (pressure) & $K=2$ & $K=2$ & cell centres \\
+\texttt{xside} $[3,2]$ (set A $u$) & $K=p_x=3$ & $K=3$ & faces in $x$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+In set B every knot is a cell centre and $\Gamma'$ is a face, so $\Gamma'$ always
+lies between knots and $K=p_n+1$. The $K=3$ rows are the ones that see curvature
+of the coarse map just outside $\Gamma'$; \texttt{FRAME\_MARGIN} makes them exact.
+
+\subsection{Dependence on the refinement pattern: the coarse map}
+The fit is exact only if the coarse trace and its normal derivatives along
+$\Gamma'$ lie in the fine space. That needs (i) the coarse tangential knots on
+fine knots (the $\pm H/4$ shift), and (ii) the map affine on a band next to
+$\Gamma'$. Normal to $\Gamma'$ nothing is required: a coarse knot on $\Gamma'$
+helps pressure control but not continuity.
+\begin{center}
+\small
+\begin{tabular}{p{0.19\textwidth}p{0.34\textwidth}p{0.34\textwidth}}
+\toprule
+data & stripe & square \\
+\midrule
+cell-centre knots (set B $u,v,p$; every pressure) &
+separable cell map \eqref{eq:cellmap}: translation along the interface
+($b\equiv1$); per-edge $\pm\frac14$ normal, so both fine edges lie on coarse knots &
+same map; one shift for the closed frame in both directions
+(\texttt{EDGE\_SIGNS = 'auto'}); the high edges sit off a coarse knot \\
+face knots (side data, not centred) &
+spread shear map (\texttt{warp.py}): tangential shift depending on the normal
+coordinate only &
+2D shift \eqref{eq:shift2d}, $S=s_0\,a(u_n)\,b(u_t)$ \\
+both & \multicolumn{2}{p{0.68\textwidth}}{affine for \texttt{FRAME\_MARGIN} $=1$
+coarse cell outside $\Gamma'$, then a ramp to the identity over \texttt{RAMP}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+Set B shares one map between $u$, $v$ and $p$, because the divergence overlay
+needs all three pieced along the same straight knot lines
+(Section~\ref{sec:div}).
+
+\paragraph{Status.} On the stripe and the square, for all three set B
+variables and both ramps, the trace residual is about $10^{-15}$ and the
+measured jumps are at the $10^{-8}$ level of the evaluation offset.
 
 \section{The divergence operator}\label{sec:div}
 
